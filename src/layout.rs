@@ -110,7 +110,7 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
     // The `metadata` config knob gates *display*, not parsing.
     opts.insert(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS);
     opts.insert(Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS);
-    let parser = Parser::new_ext(md, opts);
+    let mut parser = Parser::new_ext(md, opts).into_offset_iter();
 
     let mut lines: Vec<Line> = Vec::new();
     let mut spans: Vec<Span> = Vec::new();
@@ -130,8 +130,6 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
     let mut pending_headings: Vec<Pending> = Vec::new();
     let mut quote_depth: u8 = 0;
     let mut list_stack: Vec<ListState> = Vec::new();
-    let mut in_code_block: Option<Option<String>> = None;
-    let mut mermaid_source: Option<String> = None;
     let mut table_rows: Vec<Vec<Vec<Span>>> = Vec::new();
     let mut current_row: Vec<Vec<Span>> = Vec::new();
     let mut in_table_header = false;
@@ -154,7 +152,7 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
         }
     }
 
-    for event in parser {
+    while let Some((event, range)) = parser.next() {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 push_block_gap(&mut lines);
@@ -290,10 +288,6 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
             Event::Text(t) => {
                 if heading_level > 0 {
                     heading_text.push_str(&t);
-                } else if let Some(source) = &mut mermaid_source {
-                    source.push_str(&t);
-                } else if let Some(lang) = &in_code_block {
-                    push_code_lines(&mut lines, &t, lang);
                 } else {
                     text_buf.push_str(&t);
                 }
@@ -374,22 +368,28 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
 
             Event::Start(Tag::CodeBlock(kind)) => {
                 push_block_gap(&mut lines);
-                let lang = match kind {
-                    pulldown_cmark::CodeBlockKind::Fenced(s) if !s.is_empty() => {
-                        Some(s.to_string())
-                    }
-                    _ => None,
+                let (opening, lang) = match kind {
+                    pulldown_cmark::CodeBlockKind::Fenced(info) => (
+                        md[range.clone()].lines().next(),
+                        (!info.is_empty()).then(|| info.into_string()),
+                    ),
+                    pulldown_cmark::CodeBlockKind::Indented => (None, None),
                 };
+                let mut source = String::new();
+                let mut body_end = range.start + opening.map_or(0, str::len);
+                for (event, span) in parser.by_ref() {
+                    match event {
+                        Event::Text(text) => {
+                            source.push_str(&text);
+                            body_end = span.end;
+                        }
+                        Event::End(TagEnd::CodeBlock) => break,
+                        _ => {}
+                    }
+                }
                 if render_mermaid
                     && lang.as_deref().and_then(|s| s.split_whitespace().next()) == Some("mermaid")
                 {
-                    mermaid_source = Some(String::new());
-                }
-                in_code_block = Some(lang);
-            }
-            Event::End(TagEnd::CodeBlock) => {
-                let lang = in_code_block.take().flatten();
-                if let Some(source) = mermaid_source.take() {
                     if let Some(diagram) = crate::mermaid::render(&source, theme) {
                         let id = images.len() as u32 + 1;
                         images.push(DocumentImage {
@@ -406,8 +406,19 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
                                 labels: diagram.labels,
                             },
                         });
-                    } else {
-                        push_code_lines(&mut lines, &source, &lang);
+                        continue;
+                    }
+                }
+                if let Some(opening) = opening {
+                    push_code_lines(&mut lines, opening, &lang);
+                }
+                push_code_lines(&mut lines, &source, &lang);
+                if opening.is_some() {
+                    // Only the source after the last code token can contain a closing
+                    // fence. A nested block may have quote markers before it.
+                    let tail = &md[body_end..range.end];
+                    if let Some(start) = tail.find(['`', '~']) {
+                        push_code_lines(&mut lines, tail[start..].trim_end(), &lang);
                     }
                 }
             }
@@ -604,8 +615,6 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
             Event::SoftBreak | Event::HardBreak => {
                 if heading_level > 0 {
                     heading_text.push(' ');
-                } else if in_code_block.is_some() {
-                    // no-op — the Text event already split on newlines.
                 } else {
                     flush_text(&mut text_buf, &mut spans, &style);
                     let kind = if quote_depth > 0 {
@@ -1184,6 +1193,32 @@ mod tests {
             )
         });
         assert!(has_lang);
+    }
+
+    #[test]
+    fn preserves_source_fences_in_rendered_code() {
+        for (md, expected) in [
+            (
+                "```rust\nlet value = 42;\n```",
+                vec!["```rust", "let value = 42;", "```"],
+            ),
+            (
+                "> ~~~~ lang extra\r\n> ```\r\n> ~~~~~",
+                vec!["~~~~ lang extra", "```", "~~~~~"],
+            ),
+            ("```\n```", vec!["```", "```"]),
+            ("````md\n```", vec!["````md", "```"]),
+            ("```rust", vec!["```rust"]),
+            ("    indented", vec!["indented"]),
+        ] {
+            let doc = build_plain(md);
+            let text: Vec<_> = doc
+                .lines
+                .iter()
+                .map(|line| spans_plain_text(&line.spans))
+                .collect();
+            assert_eq!(text, expected, "{md:?}");
+        }
     }
 
     #[test]

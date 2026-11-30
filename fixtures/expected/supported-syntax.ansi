@@ -192,15 +192,19 @@ Variation selector[2m  │  [0m☀️ ❤️ ⭐️
 
 Fenced block with language tag:
 
+[48;5;236m[38;5;213m ```rust                                [0m
 [48;5;236m[38;5;213m fn main() {                            [0m
 [48;5;236m[38;5;213m     let greeting = "Hello, termdown!"; [0m
 [48;5;236m[38;5;213m     println!("{}", greeting);          [0m
 [48;5;236m[38;5;213m }                                      [0m
+[48;5;236m[38;5;213m ```                                    [0m
 
 Fenced block, no language tag:
 
+[48;5;236m[38;5;213m ```                          [0m
 [48;5;236m[38;5;213m let message = 'Hello world'; [0m
 [48;5;236m[38;5;213m alert(message);              [0m
+[48;5;236m[38;5;213m ```                          [0m
 
 Indented code block:
 
@@ -296,22 +300,27 @@ line.
 
 A flowchart:
 
+[48;5;236m[38;5;213m ```mermaid                   [0m
 [48;5;236m[38;5;213m flowchart LR                 [0m
 [48;5;236m[38;5;213m     A[Start] --> B{Decision} [0m
 [48;5;236m[38;5;213m     B -->|Yes| C[Do thing]   [0m
 [48;5;236m[38;5;213m     B -->|No| D[Skip]        [0m
 [48;5;236m[38;5;213m     C --> E[End]             [0m
 [48;5;236m[38;5;213m     D --> E                  [0m
+[48;5;236m[38;5;213m ```                          [0m
 
 A sequence diagram:
 
+[48;5;236m[38;5;213m ```mermaid                     [0m
 [48;5;236m[38;5;213m sequenceDiagram                [0m
 [48;5;236m[38;5;213m     Alice->>Bob: Hello Bob     [0m
 [48;5;236m[38;5;213m     Bob-->>Alice: Hi Alice     [0m
 [48;5;236m[38;5;213m     Alice-)Bob: See you later! [0m
+[48;5;236m[38;5;213m ```                            [0m
 
 A class diagram:
 
+[48;5;236m[38;5;213m ```mermaid                [0m
 [48;5;236m[38;5;213m classDiagram              [0m
 [48;5;236m[38;5;213m     class Animal {        [0m
 [48;5;236m[38;5;213m         +String name      [0m
@@ -320,6 +329,7 @@ A class diagram:
 [48;5;236m[38;5;213m     }                     [0m
 [48;5;236m[38;5;213m     Animal <|-- Dog       [0m
 [48;5;236m[38;5;213m     Animal <|-- Cat       [0m
+[48;5;236m[38;5;213m ```                       [0m
 
 [1mEnd[0m
 
