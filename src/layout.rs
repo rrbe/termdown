@@ -1,5 +1,9 @@
+use std::sync::LazyLock;
+
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use rayon::prelude::*;
+use two_face::re_exports::syntect::{easy::HighlightLines, parsing::SyntaxSet};
+use two_face::theme::{EmbeddedLazyThemeSet, EmbeddedThemeName};
 
 use crate::config::Config;
 use crate::frontmatter::{self, MetadataInfo};
@@ -83,8 +87,6 @@ pub struct Style {
 pub enum Color {
     /// 256-color index (what the existing style.rs already emits).
     Indexed(u8),
-    /// Truecolor fallback for future use.
-    #[allow(dead_code)] // Reserved for TUI pipeline.
     Rgb(u8, u8, u8),
 }
 
@@ -110,7 +112,7 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
     // The `metadata` config knob gates *display*, not parsing.
     opts.insert(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS);
     opts.insert(Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS);
-    let parser = Parser::new_ext(md, opts);
+    let mut parser = Parser::new_ext(md, opts).into_offset_iter();
 
     let mut lines: Vec<Line> = Vec::new();
     let mut spans: Vec<Span> = Vec::new();
@@ -130,8 +132,6 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
     let mut pending_headings: Vec<Pending> = Vec::new();
     let mut quote_depth: u8 = 0;
     let mut list_stack: Vec<ListState> = Vec::new();
-    let mut in_code_block: Option<Option<String>> = None;
-    let mut mermaid_source: Option<String> = None;
     let mut table_rows: Vec<Vec<Vec<Span>>> = Vec::new();
     let mut current_row: Vec<Vec<Span>> = Vec::new();
     let mut in_table_header = false;
@@ -154,7 +154,7 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
         }
     }
 
-    for event in parser {
+    while let Some((event, range)) = parser.next() {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 push_block_gap(&mut lines);
@@ -290,10 +290,6 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
             Event::Text(t) => {
                 if heading_level > 0 {
                     heading_text.push_str(&t);
-                } else if let Some(source) = &mut mermaid_source {
-                    source.push_str(&t);
-                } else if let Some(lang) = &in_code_block {
-                    push_code_lines(&mut lines, &t, lang);
                 } else {
                     text_buf.push_str(&t);
                 }
@@ -374,22 +370,27 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
 
             Event::Start(Tag::CodeBlock(kind)) => {
                 push_block_gap(&mut lines);
-                let lang = match kind {
-                    pulldown_cmark::CodeBlockKind::Fenced(s) if !s.is_empty() => {
-                        Some(s.to_string())
-                    }
-                    _ => None,
+                let (opening, lang) = match kind {
+                    pulldown_cmark::CodeBlockKind::Fenced(info) => (
+                        md[range.clone()].lines().next(),
+                        (!info.is_empty()).then(|| info.into_string()),
+                    ),
+                    pulldown_cmark::CodeBlockKind::Indented => (None, None),
                 };
-                if render_mermaid
-                    && lang.as_deref().and_then(|s| s.split_whitespace().next()) == Some("mermaid")
-                {
-                    mermaid_source = Some(String::new());
+                let mut source = String::new();
+                let mut body_end = range.start + opening.map_or(0, str::len);
+                for (event, span) in parser.by_ref() {
+                    match event {
+                        Event::Text(text) => {
+                            source.push_str(&text);
+                            body_end = span.end;
+                        }
+                        Event::End(TagEnd::CodeBlock) => break,
+                        _ => {}
+                    }
                 }
-                in_code_block = Some(lang);
-            }
-            Event::End(TagEnd::CodeBlock) => {
-                let lang = in_code_block.take().flatten();
-                if let Some(source) = mermaid_source.take() {
+                let language = lang.as_deref().and_then(|s| s.split_whitespace().next());
+                if render_mermaid && language == Some("mermaid") {
                     if let Some(diagram) = crate::mermaid::render(&source, theme) {
                         let id = images.len() as u32 + 1;
                         images.push(DocumentImage {
@@ -406,8 +407,28 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
                                 labels: diagram.labels,
                             },
                         });
-                    } else {
-                        push_code_lines(&mut lines, &source, &lang);
+                        continue;
+                    }
+                }
+                if let Some(opening) = opening {
+                    let mut label = String::with_capacity(opening.len());
+                    for ch in opening.chars() {
+                        if ch.is_control() {
+                            label.extend(ch.escape_debug());
+                        } else {
+                            label.push(ch);
+                        }
+                    }
+                    push_code_lines(&mut lines, &label, &lang, None);
+                }
+                let highlighter = language.and_then(|token| code_highlighter(token, theme));
+                push_code_lines(&mut lines, &source, &lang, highlighter);
+                if opening.is_some() {
+                    // Only the source after the last code token can contain a closing
+                    // fence. A nested block may have quote markers before it.
+                    let tail = &md[body_end..range.end];
+                    if let Some(start) = tail.find(['`', '~']) {
+                        push_code_lines(&mut lines, tail[start..].trim_end(), &lang, None);
                     }
                 }
             }
@@ -604,8 +625,6 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
             Event::SoftBreak | Event::HardBreak => {
                 if heading_level > 0 {
                     heading_text.push(' ');
-                } else if in_code_block.is_some() {
-                    // no-op — the Text event already split on newlines.
                 } else {
                     flush_text(&mut text_buf, &mut spans, &style);
                     let kind = if quote_depth > 0 {
@@ -670,14 +689,58 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
     }
 }
 
-fn push_code_lines(lines: &mut Vec<Line>, source: &str, lang: &Option<String>) {
-    lines.extend(source.lines().map(|line| Line {
-        spans: vec![Span::Text {
-            content: line.to_string(),
-            style: Style::default(),
-        }],
-        kind: LineKind::CodeBlock { lang: lang.clone() },
-    }));
+static CODE_SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_no_newlines);
+
+fn code_highlighter(language: &str, theme: Theme) -> Option<HighlightLines<'static>> {
+    static THEMES: LazyLock<EmbeddedLazyThemeSet> = LazyLock::new(two_face::theme::extra);
+
+    let token = if language.eq_ignore_ascii_case("shell") {
+        "sh"
+    } else {
+        language
+    };
+    let syntax = CODE_SYNTAXES.find_syntax_by_token(token)?;
+    let palette = match theme {
+        Theme::Dark => EmbeddedThemeName::ColdarkDark,
+        Theme::Light => EmbeddedThemeName::ColdarkCold,
+    };
+    Some(HighlightLines::new(syntax, &THEMES[palette]))
+}
+
+fn push_code_lines(
+    lines: &mut Vec<Line>,
+    source: &str,
+    lang: &Option<String>,
+    mut highlighter: Option<HighlightLines<'_>>,
+) {
+    for line in source.lines() {
+        let tokens = highlighter
+            .as_mut()
+            .and_then(|h| h.highlight_line(line, &CODE_SYNTAXES).ok());
+        let spans = match tokens {
+            Some(tokens) => tokens
+                .into_iter()
+                .map(|(token, text)| {
+                    let fg = token.foreground;
+                    Span::Text {
+                        content: text.to_owned(),
+                        style: Style {
+                            fg: Some(Color::Rgb(fg.r, fg.g, fg.b)),
+                            ..Style::default()
+                        },
+                    }
+                })
+                .collect(),
+            None => vec![Span::Text {
+                content: line.to_owned(),
+                style: Style::default(),
+            }],
+        };
+        lines.push(Line {
+            spans,
+            kind: LineKind::CodeBlock { lang: lang.clone() },
+        });
+    }
 }
 
 // ─── Inline HTML helpers ────────────────────────────────────────────────────
@@ -1184,6 +1247,36 @@ mod tests {
             )
         });
         assert!(has_lang);
+    }
+
+    #[test]
+    fn preserves_source_fences_in_rendered_code() {
+        for (md, expected) in [
+            (
+                "```rust\nlet value = 42;\n```",
+                vec!["```rust", "let value = 42;", "```"],
+            ),
+            (
+                "> ~~~~ lang extra\r\n> ```\r\n> ~~~~~",
+                vec!["~~~~ lang extra", "```", "~~~~~"],
+            ),
+            ("```\n```", vec!["```", "```"]),
+            ("````md\n```", vec!["````md", "```"]),
+            ("```rust", vec!["```rust"]),
+            (
+                "~~~rust 注释\t'例'\u{1b}\u{9b}\n~~~",
+                vec!["~~~rust 注释\\t'例'\\u{1b}\\u{9b}", "~~~"],
+            ),
+            ("    indented", vec!["indented"]),
+        ] {
+            let doc = build_plain(md);
+            let text: Vec<_> = doc
+                .lines
+                .iter()
+                .map(|line| spans_plain_text(&line.spans))
+                .collect();
+            assert_eq!(text, expected, "{md:?}");
+        }
     }
 
     #[test]

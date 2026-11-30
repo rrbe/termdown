@@ -207,6 +207,40 @@ fn version_flag_prints_version() {
 }
 
 #[test]
+fn licenses_include_embedded_syntax_and_theme_notices() {
+    let output = run_termdown(&["--licenses"], None, &[], &[]);
+    assert!(output.status.success());
+    let notices = stdout_text(&output);
+    assert!(notices.contains("# Syntaxes"));
+    assert!(notices.contains("# Themes"));
+    assert!(notices.contains("Copyright (c) 2019 Son A. Pham"));
+    assert!(notices.contains("Permission is hereby granted"));
+}
+
+#[test]
+fn cat_uses_readable_rust_comment_colors_for_each_background() {
+    for (theme, bg, comment) in [
+        ("light", "\x1b[48;5;254m", "\x1b[38;2;60;82;109m"),
+        ("dark", "\x1b[48;5;236m", "\x1b[38;2;141;161;185m"),
+    ] {
+        let output = run_termdown(
+            &["--cat", "--theme", theme],
+            Some("```rust\n// comment\n```\n"),
+            &[],
+            &[],
+        );
+        assert!(output.status.success());
+        let stdout = stdout_text(&output);
+        let line = stdout
+            .lines()
+            .find(|line| line.contains("comment"))
+            .unwrap();
+        assert!(line.starts_with(bg));
+        assert!(line.contains(&format!("{comment} comment")));
+    }
+}
+
+#[test]
 fn stdin_rendering_works_without_terminal_warning_when_supported() {
     let output = run_termdown(&["-"], Some("hello\n"), &[("TERM_PROGRAM", "ghostty")], &[]);
 
