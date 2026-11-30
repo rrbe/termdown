@@ -1668,7 +1668,7 @@ fn status_colors(theme: Theme) -> (ratatui::style::Color, ratatui::style::Color)
     match theme {
         // Soft gray on near-black — readable without feeling inverted.
         Theme::Dark => (Color::Indexed(236), Color::Indexed(252)),
-        // Near-black on light gray — same family as style::Colors code_bg (253)
+        // Near-black on light gray — same family as style::Colors code_bg
         // so the status row visually anchors to other light-theme surfaces.
         Theme::Light => (Color::Indexed(253), Color::Indexed(237)),
     }

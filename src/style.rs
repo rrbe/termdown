@@ -123,7 +123,7 @@ impl Colors {
             Theme::Light => Self {
                 link: "\x1b[38;5;26m",          // dark blue
                 code_fg: "\x1b[38;5;125m",      // dark magenta
-                code_bg: "\x1b[48;5;253m",      // light gray background
+                code_bg: "\x1b[48;5;254m",      // light gray background
                 quote_bar: "\x1b[38;5;243m",    // medium gray
                 quote_text: "\x1b[3;38;5;242m", // italic medium-dark gray
                 url: "\x1b[38;5;241m",          // dark gray

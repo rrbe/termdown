@@ -411,7 +411,15 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
                     }
                 }
                 if let Some(opening) = opening {
-                    push_code_lines(&mut lines, opening, &lang, None);
+                    let mut label = String::with_capacity(opening.len());
+                    for ch in opening.chars() {
+                        if ch.is_control() {
+                            label.extend(ch.escape_debug());
+                        } else {
+                            label.push(ch);
+                        }
+                    }
+                    push_code_lines(&mut lines, &label, &lang, None);
                 }
                 let highlighter = language.and_then(|token| code_highlighter(token, theme));
                 push_code_lines(&mut lines, &source, &lang, highlighter);
@@ -693,8 +701,8 @@ fn code_highlighter(language: &str, theme: Theme) -> Option<HighlightLines<'stat
     };
     let syntax = CODE_SYNTAXES.find_syntax_by_token(token)?;
     let palette = match theme {
-        Theme::Dark => EmbeddedThemeName::OneHalfDark,
-        Theme::Light => EmbeddedThemeName::OneHalfLight,
+        Theme::Dark => EmbeddedThemeName::ColdarkDark,
+        Theme::Light => EmbeddedThemeName::ColdarkCold,
     };
     Some(HighlightLines::new(syntax, &THEMES[palette]))
 }
@@ -1255,6 +1263,10 @@ mod tests {
             ("```\n```", vec!["```", "```"]),
             ("````md\n```", vec!["````md", "```"]),
             ("```rust", vec!["```rust"]),
+            (
+                "~~~rust 注释\t'例'\u{1b}\u{9b}\n~~~",
+                vec!["~~~rust 注释\\t'例'\\u{1b}\\u{9b}", "~~~"],
+            ),
             ("    indented", vec!["indented"]),
         ] {
             let doc = build_plain(md);
