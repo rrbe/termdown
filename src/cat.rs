@@ -7,14 +7,14 @@ use crossterm::tty::IsTty;
 
 use crate::config::Config;
 use crate::frontmatter::{self, MetadataInfo};
-use crate::layout::{Color, Line, LineKind, RenderedDoc, Span, Style};
-use crate::render::{self, CellPixels, CellSize, DocumentImage};
+use crate::layout::{Color, LineKind, RenderedDoc, Span, Style};
+use crate::render::{self, CellPixels, CellSize};
 use crate::style::{
     display_width, Colors, BOLD_ON, DIM_ON, ITALIC_OFF, ITALIC_ON, RESET, STRIKETHROUGH_OFF,
     STRIKETHROUGH_ON, UNDERLINE_OFF, UNDERLINE_ON,
 };
 
-const LEFT_MARGIN: &[u8] = b"    ";
+const LEFT_MARGIN: &[u8] = b"  ";
 
 struct IndentedWriter<W> {
     inner: W,
@@ -60,51 +60,21 @@ pub fn print(doc: &RenderedDoc, screen: CellSize, colors: &Colors, config: &Conf
         }
     }
 
-    let mut i = 0;
-    while i < doc.lines.len() {
-        let line = &doc.lines[i];
-        // Group consecutive code-block lines so the colored background pads to
-        // a uniform width (matches the legacy renderer, which buffered the
-        // entire fenced block before emitting it).
-        if matches!(line.kind, LineKind::CodeBlock { .. }) {
-            let mut end = i;
-            while end < doc.lines.len() && matches!(doc.lines[end].kind, LineKind::CodeBlock { .. })
-            {
-                end += 1;
-            }
-            emit_code_block(&mut out, &doc.lines[i..end], colors);
-            i = end;
-            continue;
-        }
-
-        let heading_text = doc
-            .headings
-            .iter()
-            .find(|heading| heading.line_index == i)
-            .map(|heading| heading.text.as_str());
-        write_line(
-            &mut out,
-            line,
-            &doc.images,
-            heading_text,
-            display_images,
-            screen,
-            colors,
-        );
-        i += 1;
+    for line_index in 0..doc.lines.len() {
+        write_line(&mut out, doc, line_index, display_images, screen, colors);
     }
     let _ = out.flush();
 }
 
 fn write_line<W: Write>(
     out: &mut W,
-    line: &Line,
-    images: &[DocumentImage],
-    heading_text: Option<&str>,
+    doc: &RenderedDoc,
+    line_index: usize,
     display_images: bool,
     screen: CellSize,
     colors: &Colors,
 ) {
+    let line = &doc.lines[line_index];
     let term_width = usize::from(screen.cols);
     match &line.kind {
         LineKind::Blank => {
@@ -117,21 +87,24 @@ fn write_line<W: Write>(
         LineKind::Heading { id, .. } => {
             if display_images {
                 if let Some(image_id) = id {
-                    if let Some(img) = images.iter().find(|i| i.id == *image_id) {
+                    if let Some(img) = doc.images.iter().find(|i| i.id == *image_id) {
                         let _ = writeln!(out, "{}", render::kitty_display(&img.png, None));
                         return;
                     }
                 }
             }
-            let text = heading_text
-                .map(str::to_owned)
+            let text = doc
+                .headings
+                .iter()
+                .find(|heading| heading.line_index == line_index)
+                .map(|heading| heading.text.clone())
                 .unwrap_or_else(|| render_spans_plain(&line.spans));
             let _ = writeln!(out, "{BOLD_ON}{text}{RESET}");
         }
         LineKind::Mermaid {
             id, width, height, ..
         } => {
-            if let Some(img) = images.iter().find(|img| img.id == *id) {
+            if let Some(img) = doc.images.iter().find(|img| img.id == *id) {
                 let area = CellSize {
                     cols: screen.cols,
                     rows: screen.rows.saturating_sub(1),
@@ -155,7 +128,11 @@ fn write_line<W: Write>(
             wrap_and_write(out, &body, term_width);
         }
         LineKind::CodeBlock { .. } => {
-            emit_code_block(out, std::slice::from_ref(line), colors);
+            let text = render_spans_ansi(&line.spans, colors);
+            if !text.is_empty() {
+                let _ = write!(out, "{}{text}{RESET}", colors.code_fg);
+            }
+            let _ = writeln!(out);
         }
         LineKind::Table => {
             let rendered = render_spans_ansi(&line.spans, colors);
@@ -170,37 +147,6 @@ fn write_line<W: Write>(
 pub fn write_metadata_oneline<W: Write>(out: &mut W, meta: &MetadataInfo, term_width: usize) {
     let text = frontmatter::folded_summary(meta, term_width);
     let _ = writeln!(out, "{DIM_ON}{text}{RESET}");
-}
-
-/// Emit a consecutive run of `LineKind::CodeBlock` lines, padding each to the
-/// longest line in the group so the background renders as a clean rectangle.
-fn emit_code_block<W: Write>(out: &mut W, group: &[Line], colors: &Colors) {
-    let texts: Vec<String> = group
-        .iter()
-        .map(|line| {
-            let mut text = String::new();
-            for span in &line.spans {
-                if let Span::Text { content, style } = span {
-                    if let Some(fg) = style.fg {
-                        text.push_str(&color_fg(fg));
-                    }
-                    text.push_str(content);
-                }
-            }
-            text
-        })
-        .collect();
-    let max_w = texts.iter().map(|t| display_width(t)).max().unwrap_or(0);
-    for text in &texts {
-        let pad = max_w.saturating_sub(display_width(text));
-        let _ = writeln!(
-            out,
-            "{}{} {text}{} {RESET}",
-            colors.code_bg,
-            colors.code_fg,
-            " ".repeat(pad)
-        );
-    }
 }
 
 fn write_paragraph<W: Write>(

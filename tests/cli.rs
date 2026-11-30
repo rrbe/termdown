@@ -218,36 +218,33 @@ fn licenses_include_embedded_syntax_and_theme_notices() {
 }
 
 #[test]
-fn cat_uses_readable_rust_comment_colors_for_each_background() {
-    for (theme, bg, comment) in [
-        ("light", "\x1b[48;5;254m", "\x1b[38;2;60;82;109m"),
-        ("dark", "\x1b[48;5;236m", "\x1b[38;2;141;161;185m"),
+fn cat_renders_code_with_theme_foreground_colors() {
+    for (theme, comment) in [
+        ("light", "\x1b[38;2;60;82;109m"),
+        ("dark", "\x1b[38;2;141;161;185m"),
     ] {
         let output = run_termdown(
             &["--cat", "--theme", theme],
-            Some("```rust\n// comment\n```\n"),
+            Some("```rust\n// comment\n\n    42\n```\n"),
             &[],
             &[],
         );
         assert!(output.status.success());
         let stdout = stdout_text(&output);
-        let line = stdout
-            .lines()
-            .find(|line| line.contains("comment"))
-            .unwrap();
-        assert!(line.starts_with(&format!("    {bg}")));
-        assert!(line.contains(&format!("{comment} comment")));
+        assert_eq!(strip_ansi(&stdout), "  // comment\n\n      42\n");
+        assert!(stdout.contains(&format!("{comment} comment")));
+        assert!(!stdout.contains("\x1b[48;"));
     }
 }
 
 #[test]
 fn stdin_wraps_paragraphs_inside_the_cat_margin() {
-    let word = "x".repeat(74);
+    let word = "x".repeat(76);
     let input = format!("{word} end\n");
     let output = run_termdown(&["-"], Some(&input), &[("TERM_PROGRAM", "ghostty")], &[]);
 
     assert!(output.status.success());
-    assert_eq!(stdout_text(&output), format!("    {word}\n    end\n"));
+    assert_eq!(stdout_text(&output), format!("  {word}\n  end\n"));
     assert!(stderr_text(&output).trim().is_empty());
 }
 
@@ -360,7 +357,7 @@ fn unsupported_terminal_emits_warning_on_stderr() {
     );
 
     assert!(output.status.success());
-    assert_eq!(stdout_text(&output), "    hello\n");
+    assert_eq!(stdout_text(&output), "  hello\n");
     let stderr = stderr_text(&output);
     assert!(stderr.contains("termdown: warning: terminal may not support Kitty graphics protocol"));
     assert!(stderr.contains("termdown: headings require Ghostty, Kitty, WezTerm, or iTerm2"));

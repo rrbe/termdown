@@ -103,7 +103,6 @@ pub const RESET: &str = "\x1b[0m";
 pub struct Colors {
     pub link: &'static str,
     pub code_fg: &'static str,
-    pub code_bg: &'static str,
     pub quote_bar: &'static str,
     pub quote_text: &'static str,
     pub url: &'static str,
@@ -115,7 +114,6 @@ impl Colors {
             Theme::Dark => Self {
                 link: "\x1b[36m",               // cyan
                 code_fg: "\x1b[38;5;213m",      // pink/magenta
-                code_bg: "\x1b[48;5;236m",      // dark gray background
                 quote_bar: "\x1b[38;5;240m",    // gray
                 quote_text: "\x1b[3;38;5;250m", // italic light gray
                 url: "\x1b[38;5;245m",          // subdued gray
@@ -123,7 +121,6 @@ impl Colors {
             Theme::Light => Self {
                 link: "\x1b[38;5;26m",          // dark blue
                 code_fg: "\x1b[38;5;125m",      // dark magenta
-                code_bg: "\x1b[48;5;254m",      // light gray background
                 quote_bar: "\x1b[38;5;243m",    // medium gray
                 quote_text: "\x1b[3;38;5;242m", // italic medium-dark gray
                 url: "\x1b[38;5;241m",          // dark gray

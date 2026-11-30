@@ -112,7 +112,7 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
     // The `metadata` config knob gates *display*, not parsing.
     opts.insert(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS);
     opts.insert(Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS);
-    let mut parser = Parser::new_ext(md, opts).into_offset_iter();
+    let mut parser = Parser::new_ext(md, opts);
 
     let mut lines: Vec<Line> = Vec::new();
     let mut spans: Vec<Span> = Vec::new();
@@ -154,7 +154,7 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
         }
     }
 
-    while let Some((event, range)) = parser.next() {
+    while let Some(event) = parser.next() {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 push_block_gap(&mut lines);
@@ -370,21 +370,16 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
 
             Event::Start(Tag::CodeBlock(kind)) => {
                 push_block_gap(&mut lines);
-                let (opening, lang) = match kind {
-                    pulldown_cmark::CodeBlockKind::Fenced(info) => (
-                        md[range.clone()].lines().next(),
-                        (!info.is_empty()).then(|| info.into_string()),
-                    ),
-                    pulldown_cmark::CodeBlockKind::Indented => (None, None),
+                let lang = match kind {
+                    pulldown_cmark::CodeBlockKind::Fenced(info) if !info.is_empty() => {
+                        Some(info.into_string())
+                    }
+                    _ => None,
                 };
                 let mut source = String::new();
-                let mut body_end = range.start + opening.map_or(0, str::len);
-                for (event, span) in parser.by_ref() {
+                for event in parser.by_ref() {
                     match event {
-                        Event::Text(text) => {
-                            source.push_str(&text);
-                            body_end = span.end;
-                        }
+                        Event::Text(text) => source.push_str(&text),
                         Event::End(TagEnd::CodeBlock) => break,
                         _ => {}
                     }
@@ -410,27 +405,8 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
                         continue;
                     }
                 }
-                if let Some(opening) = opening {
-                    let mut label = String::with_capacity(opening.len());
-                    for ch in opening.chars() {
-                        if ch.is_control() {
-                            label.extend(ch.escape_debug());
-                        } else {
-                            label.push(ch);
-                        }
-                    }
-                    push_code_lines(&mut lines, &label, &lang, None);
-                }
                 let highlighter = language.and_then(|token| code_highlighter(token, theme));
                 push_code_lines(&mut lines, &source, &lang, highlighter);
-                if opening.is_some() {
-                    // Only the source after the last code token can contain a closing
-                    // fence. A nested block may have quote markers before it.
-                    let tail = &md[body_end..range.end];
-                    if let Some(start) = tail.find(['`', '~']) {
-                        push_code_lines(&mut lines, tail[start..].trim_end(), &lang, None);
-                    }
-                }
             }
 
             Event::Rule => {
@@ -1250,23 +1226,14 @@ mod tests {
     }
 
     #[test]
-    fn preserves_source_fences_in_rendered_code() {
+    fn renders_code_block_contents() {
         for (md, expected) in [
-            (
-                "```rust\nlet value = 42;\n```",
-                vec!["```rust", "let value = 42;", "```"],
-            ),
-            (
-                "> ~~~~ lang extra\r\n> ```\r\n> ~~~~~",
-                vec!["~~~~ lang extra", "```", "~~~~~"],
-            ),
-            ("```\n```", vec!["```", "```"]),
-            ("````md\n```", vec!["````md", "```"]),
-            ("```rust", vec!["```rust"]),
-            (
-                "~~~rust 注释\t'例'\u{1b}\u{9b}\n~~~",
-                vec!["~~~rust 注释\\t'例'\\u{1b}\\u{9b}", "~~~"],
-            ),
+            ("```rust\nlet value = 42;\n```", vec!["let value = 42;"]),
+            ("> ~~~~ lang extra\r\n> ```\r\n> ~~~~~", vec!["```"]),
+            ("```\n```", vec![]),
+            ("````md\n```", vec!["```"]),
+            ("```rust", vec![]),
+            ("~~~rust 注释\t'例'\u{1b}\u{9b}\n~~~", vec![]),
             ("    indented", vec!["indented"]),
         ] {
             let doc = build_plain(md);
