@@ -1,5 +1,9 @@
+use std::sync::LazyLock;
+
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use rayon::prelude::*;
+use two_face::re_exports::syntect::{easy::HighlightLines, parsing::SyntaxSet};
+use two_face::theme::{EmbeddedLazyThemeSet, EmbeddedThemeName};
 
 use crate::config::Config;
 use crate::frontmatter::{self, MetadataInfo};
@@ -83,8 +87,6 @@ pub struct Style {
 pub enum Color {
     /// 256-color index (what the existing style.rs already emits).
     Indexed(u8),
-    /// Truecolor fallback for future use.
-    #[allow(dead_code)] // Reserved for TUI pipeline.
     Rgb(u8, u8, u8),
 }
 
@@ -387,9 +389,8 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
                         _ => {}
                     }
                 }
-                if render_mermaid
-                    && lang.as_deref().and_then(|s| s.split_whitespace().next()) == Some("mermaid")
-                {
+                let language = lang.as_deref().and_then(|s| s.split_whitespace().next());
+                if render_mermaid && language == Some("mermaid") {
                     if let Some(diagram) = crate::mermaid::render(&source, theme) {
                         let id = images.len() as u32 + 1;
                         images.push(DocumentImage {
@@ -410,15 +411,16 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
                     }
                 }
                 if let Some(opening) = opening {
-                    push_code_lines(&mut lines, opening, &lang);
+                    push_code_lines(&mut lines, opening, &lang, None);
                 }
-                push_code_lines(&mut lines, &source, &lang);
+                let highlighter = language.and_then(|token| code_highlighter(token, theme));
+                push_code_lines(&mut lines, &source, &lang, highlighter);
                 if opening.is_some() {
                     // Only the source after the last code token can contain a closing
                     // fence. A nested block may have quote markers before it.
                     let tail = &md[body_end..range.end];
                     if let Some(start) = tail.find(['`', '~']) {
-                        push_code_lines(&mut lines, tail[start..].trim_end(), &lang);
+                        push_code_lines(&mut lines, tail[start..].trim_end(), &lang, None);
                     }
                 }
             }
@@ -679,14 +681,58 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
     }
 }
 
-fn push_code_lines(lines: &mut Vec<Line>, source: &str, lang: &Option<String>) {
-    lines.extend(source.lines().map(|line| Line {
-        spans: vec![Span::Text {
-            content: line.to_string(),
-            style: Style::default(),
-        }],
-        kind: LineKind::CodeBlock { lang: lang.clone() },
-    }));
+static CODE_SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_no_newlines);
+
+fn code_highlighter(language: &str, theme: Theme) -> Option<HighlightLines<'static>> {
+    static THEMES: LazyLock<EmbeddedLazyThemeSet> = LazyLock::new(two_face::theme::extra);
+
+    let token = if language.eq_ignore_ascii_case("shell") {
+        "sh"
+    } else {
+        language
+    };
+    let syntax = CODE_SYNTAXES.find_syntax_by_token(token)?;
+    let palette = match theme {
+        Theme::Dark => EmbeddedThemeName::OneHalfDark,
+        Theme::Light => EmbeddedThemeName::OneHalfLight,
+    };
+    Some(HighlightLines::new(syntax, &THEMES[palette]))
+}
+
+fn push_code_lines(
+    lines: &mut Vec<Line>,
+    source: &str,
+    lang: &Option<String>,
+    mut highlighter: Option<HighlightLines<'_>>,
+) {
+    for line in source.lines() {
+        let tokens = highlighter
+            .as_mut()
+            .and_then(|h| h.highlight_line(line, &CODE_SYNTAXES).ok());
+        let spans = match tokens {
+            Some(tokens) => tokens
+                .into_iter()
+                .map(|(token, text)| {
+                    let fg = token.foreground;
+                    Span::Text {
+                        content: text.to_owned(),
+                        style: Style {
+                            fg: Some(Color::Rgb(fg.r, fg.g, fg.b)),
+                            ..Style::default()
+                        },
+                    }
+                })
+                .collect(),
+            None => vec![Span::Text {
+                content: line.to_owned(),
+                style: Style::default(),
+            }],
+        };
+        lines.push(Line {
+            spans,
+            kind: LineKind::CodeBlock { lang: lang.clone() },
+        });
+    }
 }
 
 // ─── Inline HTML helpers ────────────────────────────────────────────────────

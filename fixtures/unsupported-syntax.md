@@ -106,28 +106,7 @@ digraph G {
 }
 ```
 
-## 10. Code block syntax highlighting
-
-Fenced blocks with a language tag are recognized but the contents are not
-syntax-highlighted today — only the structure is preserved.
-
-```python
-def fib(n: int) -> int:
-    a, b = 0, 1
-    for _ in range(n):
-        a, b = b, a + b
-    return a
-```
-
-```json
-{
-  "name": "termdown",
-  "features": ["headings", "tables", "tasklists"],
-  "version": "0.2.0"
-}
-```
-
-## 11. Emoji shortcodes
+## 10. Emoji shortcodes
 
 Shortcodes like :smile:, :rocket:, :tada: should ideally become 😄 🚀 🎉.
 Unicode emoji themselves work fine: 😄 🚀 🎉.

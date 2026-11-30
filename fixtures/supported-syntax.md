@@ -195,12 +195,28 @@ Reference-style image:
 
 ## 9. Code blocks
 
-Fenced block with language tag:
+Syntax-highlighted Rust, Python and JSON:
 
 ```rust
 fn main() {
     let greeting = "Hello, termdown!";
     println!("{}", greeting);
+}
+```
+
+```python
+def fib(n: int) -> int:
+    a, b = 0, 1
+    for _ in range(n):
+        a, b = b, a + b
+    return a
+```
+
+```json
+{
+  "name": "termdown",
+  "features": ["headings", "tables", "tasklists"],
+  "version": "0.2.0"
 }
 ```
 
