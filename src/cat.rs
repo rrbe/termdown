@@ -146,10 +146,7 @@ fn write_line<W: Write>(
             wrap_and_write(out, &body, term_width)?;
         }
         LineKind::CodeBlock { .. } => {
-            // Single-line code blocks are handled via emit_code_block; this
-            // branch is unreachable in practice because `print` batches them.
-            let text = render_spans_plain(&line.spans);
-            writeln!(out, "{}{} {text} {RESET}", colors.code_bg, colors.code_fg)?;
+            emit_code_block(out, std::slice::from_ref(line), colors)?;
         }
         LineKind::Table => {
             let rendered = render_spans_ansi(&line.spans, colors);
@@ -174,7 +171,21 @@ pub fn write_metadata_oneline<W: Write>(
 /// Emit a consecutive run of `LineKind::CodeBlock` lines, padding each to the
 /// longest line in the group so the background renders as a clean rectangle.
 fn emit_code_block<W: Write>(out: &mut W, group: &[Line], colors: &Colors) -> io::Result<()> {
-    let texts: Vec<String> = group.iter().map(|l| render_spans_plain(&l.spans)).collect();
+    let texts: Vec<String> = group
+        .iter()
+        .map(|line| {
+            let mut text = String::new();
+            for span in &line.spans {
+                if let Span::Text { content, style } = span {
+                    if let Some(fg) = style.fg {
+                        text.push_str(&color_fg(fg));
+                    }
+                    text.push_str(content);
+                }
+            }
+            text
+        })
+        .collect();
     let max_w = texts.iter().map(|t| display_width(t)).max().unwrap_or(0);
     for text in &texts {
         let pad = max_w.saturating_sub(display_width(text));

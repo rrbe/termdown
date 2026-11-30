@@ -1223,16 +1223,21 @@ fn clipped_spans(
         .fg(RColor::White);
 
     for span in &line.spans {
-        let (content, is_image, link_base) = match span {
-            layout::Span::Text { content, .. } => (content.as_str(), false, None),
-            layout::Span::Link { content, url, .. } => {
-                (content.as_str(), false, Some(link_style_for(url, theme)))
+        let (content, base_style) = match span {
+            layout::Span::Text { content, style } => {
+                let color = match style.fg {
+                    Some(layout::Color::Rgb(r, g, b)) => {
+                        Some(RStyle::default().fg(RColor::Rgb(r, g, b)))
+                    }
+                    _ => None,
+                };
+                (content.as_str(), color)
             }
-            layout::Span::HeadingImage { .. } => ("", true, None),
+            layout::Span::Link { content, url, .. } => {
+                (content.as_str(), Some(link_style_for(url, theme)))
+            }
+            layout::Span::HeadingImage { .. } => continue,
         };
-        if is_image {
-            continue;
-        }
         let span_start = cursor;
         let span_end = cursor + content.len();
         cursor = span_end;
@@ -1284,14 +1289,14 @@ fn clipped_spans(
                 Some(st) => {
                     // Search highlight wins on fg/bg, but keep the link
                     // underline so it stays identifiable under the highlight.
-                    let st = if link_base.is_some() {
+                    let st = if matches!(span, layout::Span::Link { .. }) {
                         st.add_modifier(Modifier::UNDERLINED)
                     } else {
                         st
                     };
                     Some(st)
                 }
-                None => link_base,
+                None => base_style,
             };
             match resolved {
                 Some(st) => out.push(RSpan::styled(slice.to_string(), st)),
@@ -1663,7 +1668,7 @@ fn status_colors(theme: Theme) -> (ratatui::style::Color, ratatui::style::Color)
     match theme {
         // Soft gray on near-black — readable without feeling inverted.
         Theme::Dark => (Color::Indexed(236), Color::Indexed(252)),
-        // Near-black on light gray — same family as style::Colors code_bg (253)
+        // Near-black on light gray — same family as style::Colors code_bg
         // so the status row visually anchors to other light-theme surfaces.
         Theme::Light => (Color::Indexed(253), Color::Indexed(237)),
     }
