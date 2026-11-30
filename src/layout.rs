@@ -63,7 +63,7 @@ pub enum Span {
     },
     HeadingImage {
         id: u32,
-        rows: u16,
+        px_height: u32,
     },
     Link {
         content: String,
@@ -396,7 +396,6 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
                         images.push(DocumentImage {
                             id,
                             png: diagram.png,
-                            px_height: diagram.height,
                         });
                         lines.push(Line {
                             spans: Vec::new(),
@@ -665,15 +664,9 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
     for (p, result) in pending_headings.into_iter().zip(results) {
         if let Some((png, _, px_height)) = result {
             let id = images.len() as u32 + 1;
-            // Conservative upper bound; TUI refines once it knows cell pixel height.
-            let rows = match p.level {
-                1 => 6,
-                2 => 4,
-                _ => 3,
-            };
-            images.push(DocumentImage { id, png, px_height });
+            images.push(DocumentImage { id, png });
             let line = &mut lines[p.line_index];
-            line.spans = vec![Span::HeadingImage { id, rows }];
+            line.spans = vec![Span::HeadingImage { id, px_height }];
             line.kind = LineKind::Heading {
                 level: p.level,
                 id: Some(id),

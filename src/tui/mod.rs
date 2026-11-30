@@ -131,11 +131,6 @@ struct App {
     should_quit: bool,
     config: crate::config::Config,
     theme: crate::theme::Theme,
-    /// Terminal cell pixel height (reported by the OS). Used to compute real
-    /// row counts for heading images. 0 means unknown — callers fall back to
-    /// conservative per-level estimates.
-    cell_px_height: u32,
-    diagram_cell_pixels: CellPixels,
     /// Next `event_loop` iteration should force a full-screen clear and
     /// redraw (text + kitty placements). Set whenever state changes in a way
     /// that may leave stale terminal cells behind (scroll, toc toggle, doc
@@ -168,8 +163,6 @@ impl App {
             should_quit: false,
             config,
             theme,
-            cell_px_height: 0,
-            diagram_cell_pixels: CellPixels::default(),
             needs_full_redraw: true,
             watch: false,
             kitty_response: crate::is_iterm2().then_some(KittyResponseState::Idle),
@@ -193,7 +186,7 @@ impl App {
         renumber_doc_images(&mut doc, &mut self.next_image_id);
         let (width, height) = self.term_size;
         let viewport = Viewport::new(height, width);
-        let mut entry = DocEntry {
+        let entry = DocEntry {
             path,
             doc,
             viewport,
@@ -202,9 +195,6 @@ impl App {
             toc_open: false,
             metadata_expanded: false,
         };
-        // Refine image row estimates now that (a) the doc is populated and
-        // (b) we may already know the real terminal cell pixel height.
-        refine_image_rows(&mut entry.doc, self.cell_px_height);
         self.docs.push(entry);
         self.docs.len() - 1
     }
@@ -242,9 +232,6 @@ impl App {
                         self.history.push(self.cursor);
                         self.forward.clear();
                         self.cursor = new_cursor;
-                        let mut out = std::io::stdout().lock();
-                        let _ = self.register_active_images(&mut out);
-                        let _ = std::io::Write::flush(&mut out);
                         self.needs_full_redraw = true;
                     }
                     Err(_) => {
@@ -434,14 +421,8 @@ fn reload_active_doc(app: &mut App) {
         app.theme,
         crate::supports_kitty_graphics(),
     );
-    refine_image_rows(&mut new_doc, app.cell_px_height);
     renumber_doc_images(&mut new_doc, &mut app.next_image_id);
 
-    let show_metadata = app.config.metadata.unwrap_or(true);
-    let expanded = app.active().metadata_expanded;
-    // Anchor: where the viewport top sits now, so we can land near the same
-    // content after the line set shifts.
-    let anchor_logical = app.active().viewport.top_logical();
     // Rebuild the match set against the new content if a search is active,
     // keeping focus near the previously-current match.
     let new_search = app
@@ -455,16 +436,6 @@ fn reload_active_doc(app: &mut App) {
         active.doc = new_doc;
         active.search = new_search;
         active.viewport.invalidate_wrap();
-        active
-            .viewport
-            .ensure_wrap(&active.doc, show_metadata, expanded);
-        if let Some(logical) = anchor_logical {
-            if let Some(vi) = active.viewport.visual_line_for_logical(logical) {
-                active.viewport.top = vi;
-            }
-        }
-        // Clamp into range for the (possibly shorter) new doc.
-        active.viewport.scroll_by(0);
     }
 
     // Evict the old doc's images + placements from the terminal so cached PNG
@@ -510,25 +481,6 @@ fn run_ui(
     let body_height = size.height.saturating_sub(1);
     let mut app = App::new_with_initial_doc(path, doc, body_height, size.width, config, theme);
     app.watch = watch;
-    // Query the real terminal cell pixel height up-front so heading image
-    // `rows` estimates are accurate from the first frame onward. If the OS
-    // doesn't report it, `cell_px_height` stays 0 and we keep per-level
-    // fallbacks from layout.
-    app.cell_px_height = query_cell_px_height();
-    app.diagram_cell_pixels = CellPixels::query().unwrap_or_default();
-    if app.cell_px_height > 0 {
-        // Refine the already-pushed initial doc now that we know the real
-        // cell pixel height (push_new_doc ran with `cell_px_height = 0`).
-        let h = app.cell_px_height;
-        refine_image_rows(&mut app.docs[0].doc, h);
-    }
-
-    // Transmit the document PNGs so subsequent frames can place them.
-    {
-        let mut out = io::stdout().lock();
-        app.register_active_images(&mut out)?;
-        out.flush()?;
-    }
 
     // Start the file watcher (live reload). The `LiveWatch` owns the
     // `notify::Watcher`, so holding it for the whole event loop keeps the watch
@@ -569,6 +521,8 @@ fn event_loop<B: Backend>(
     mut live_watch: Option<LiveWatch>,
 ) -> io::Result<()> {
     let mut focus_refresh_at = None;
+    let mut previous_area = None;
+    let mut cell_pixels = None;
     loop {
         if focus_refresh_at.is_some_and(|deadline| Instant::now() >= deadline) {
             app.needs_full_redraw = true;
@@ -589,55 +543,33 @@ fn event_loop<B: Backend>(
             }
         }
 
-        // Sync viewport dimensions to the current terminal size. Handles
-        // initial startup and terminal resizes.
-        let size = terminal.size()?;
-        let body_height = size.height.saturating_sub(1);
-        let body_width = if app.active().toc_open {
-            size.width.saturating_sub(TOC_PANEL_WIDTH)
-        } else {
-            size.width
-        };
-        app.term_size = (size.width, body_height);
-        let show_metadata = app.config.metadata.unwrap_or(true);
-        let cell_pixels = app.diagram_cell_pixels;
-        {
-            let active = app.active_mut();
-            active.viewport.width = body_width;
-            active.viewport.height = body_height;
-            active.viewport.cell_pixels = cell_pixels;
-            let expanded = active.metadata_expanded;
-            active
-                .viewport
-                .ensure_wrap(&active.doc, show_metadata, expanded);
-        }
-
-        // Force a full redraw if state changed in a way that may leave
-        // stale cells behind. Clears text cells, deletes all kitty
-        // placements (keeping cached image data), and resets our
-        // placement tracking so `sync` re-emits every visible image.
         if app.needs_full_redraw {
             terminal.clear()?;
-            // Ghostty evicts cached kitty image data on `\x1b[2J`, so a
-            // subsequent `a=p,i=X` references an unknown id and the
-            // placement is silently dropped — leaving blank space where the
-            // heading image should appear. Forget the transmitted set and
-            // re-upload every active image after the clear.
-            app.images.reset_transmissions();
-            let mut out = io::stdout().lock();
-            let _ = app.images.reset_placements(&mut out);
-            let _ = app.register_active_images(&mut out);
-            let _ = out.flush();
-            app.needs_full_redraw = false;
         }
 
-        terminal.draw(|frame| draw(frame, app))?;
-
+        let mut desired = HashMap::new();
+        terminal.draw(|frame| {
+            if previous_area != Some(frame.area()) {
+                app.needs_full_redraw = true;
+                previous_area = Some(frame.area());
+            }
+            if app.needs_full_redraw {
+                cell_pixels = CellPixels::query();
+            }
+            desired = draw(frame, app, cell_pixels);
+        })?;
         {
-            let mut stdout = io::stdout().lock();
-            let desired = desired_image_placements(app);
-            let _ = app.images.sync(&mut stdout, &desired);
-            let _ = stdout.flush();
+            let mut out = io::stdout().lock();
+            // draw() can also clear the screen during an automatic resize. Upload
+            // after the last clear so placements reference live image data.
+            if app.needs_full_redraw {
+                app.images.reset_transmissions();
+                app.images.reset_placements(&mut out)?;
+                app.register_active_images(&mut out)?;
+                app.needs_full_redraw = false;
+            }
+            app.images.sync(&mut out, &desired)?;
+            out.flush()?;
         }
 
         if event::poll(Duration::from_millis(50))? {
@@ -650,7 +582,6 @@ fn event_loop<B: Backend>(
                 continue;
             }
             if matches!(ev, Event::Resize(_, _)) {
-                app.diagram_cell_pixels = CellPixels::query().unwrap_or_default();
                 app.needs_full_redraw = true;
                 continue;
             }
@@ -754,7 +685,7 @@ fn handle_normal_key(app: &mut App, ev: &Event) -> io::Result<()> {
         {
             let active = app.active_mut();
             if active.pending_g {
-                active.viewport.top = 0;
+                active.viewport.set_top(0);
                 active.pending_g = false;
             } else {
                 active.pending_g = true;
@@ -776,15 +707,8 @@ fn handle_normal_key(app: &mut App, ev: &Event) -> io::Result<()> {
                 let delta = app.active().viewport.height as i32 * s;
                 perform_scroll(app, delta, true);
             }
-            input::Action::JumpStart => app.active_mut().viewport.top = 0,
-            input::Action::JumpEnd => {
-                let active = app.active_mut();
-                let max_top = active
-                    .viewport
-                    .total_visual_lines()
-                    .saturating_sub(active.viewport.height as usize);
-                active.viewport.top = max_top;
-            }
+            input::Action::JumpStart => app.active_mut().viewport.set_top(0),
+            input::Action::JumpEnd => app.active_mut().viewport.set_top(usize::MAX),
             input::Action::NextHeading => {
                 let active = app.active_mut();
                 let top = active.viewport.top;
@@ -796,10 +720,8 @@ fn handle_normal_key(app: &mut App, ev: &Event) -> io::Result<()> {
                 active.viewport.jump_to_prev_heading(&active.doc, top);
             }
             input::Action::SearchBegin { reverse } => {
-                let mut ta = TextArea::default();
-                ta.set_cursor_line_style(ratatui::style::Style::default());
                 app.mode = Mode::Search {
-                    input: Box::new(ta),
+                    input: Box::default(),
                     reverse,
                 };
             }
@@ -808,12 +730,6 @@ fn handle_normal_key(app: &mut App, ev: &Event) -> io::Result<()> {
             input::Action::ToggleToc => {
                 let active = app.active_mut();
                 active.toc_open = !active.toc_open;
-                // viewport.width is re-synced from terminal size at the top
-                // of every event_loop iteration, so we don't need to adjust
-                // it here — the next iteration picks up the new body width
-                // and `ensure_wrap` re-wraps for that width. Width
-                // change shifts every image's col offset, so force a full
-                // clear to avoid stale image pixels on the body side.
                 app.needs_full_redraw = true;
             }
             // No-op when metadata display is disabled — toggling would only
@@ -830,9 +746,6 @@ fn handle_normal_key(app: &mut App, ev: &Event) -> io::Result<()> {
                 if let Some(prev) = app.history.pop() {
                     app.forward.push(app.cursor);
                     app.cursor = prev;
-                    let mut out = io::stdout().lock();
-                    let _ = app.register_active_images(&mut out);
-                    let _ = out.flush();
                     app.needs_full_redraw = true;
                 }
             }
@@ -840,9 +753,6 @@ fn handle_normal_key(app: &mut App, ev: &Event) -> io::Result<()> {
                 if let Some(next) = app.forward.pop() {
                     app.history.push(app.cursor);
                     app.cursor = next;
-                    let mut out = io::stdout().lock();
-                    let _ = app.register_active_images(&mut out);
-                    let _ = out.flush();
                     app.needs_full_redraw = true;
                 }
             }
@@ -1022,12 +932,7 @@ fn apply_search_jump(app: &mut App, reverse: bool) {
         state.current = None;
         return;
     }
-    let current_logical = active
-        .viewport
-        .visible()
-        .first()
-        .map(|vl| vl.logical_index)
-        .unwrap_or(0);
+    let current_logical = active.viewport.top_logical().unwrap_or(0);
     let idx = if !reverse {
         state
             .matches
@@ -1042,8 +947,7 @@ fn apply_search_jump(app: &mut App, reverse: bool) {
             .unwrap_or(state.matches.len() - 1)
     };
     state.current = Some(idx);
-    let line = state.matches[idx].line_index;
-    center_on_logical(&mut active.viewport, &active.doc, line);
+    center_on_match(&mut active.viewport, &active.doc, &state.matches[idx]);
 }
 
 fn advance_search(app: &mut App, delta: i32) {
@@ -1058,20 +962,23 @@ fn advance_search(app: &mut App, delta: i32) {
     let cur = state.current.unwrap_or(0) as i32;
     let next = ((cur + delta) % len + len) % len;
     state.current = Some(next as usize);
-    let line = state.matches[next as usize].line_index;
-    center_on_logical(&mut active.viewport, &active.doc, line);
+    center_on_match(
+        &mut active.viewport,
+        &active.doc,
+        &state.matches[next as usize],
+    );
 }
 
-fn center_on_logical(vp: &mut Viewport, doc: &layout::RenderedDoc, logical: usize) {
-    if let Some(vi) = vp.visual_line_for_logical(logical) {
+fn center_on_match(vp: &mut Viewport, doc: &layout::RenderedDoc, m: &search::MatchPos) {
+    let logical = m.line_index;
+    if let Some(vi) = vp.row_at(logical, m.byte_range.start, 0) {
         let mut offset = vp.height / 3;
         if let layout::LineKind::Mermaid { width, height, .. } = doc.lines[logical].kind {
             let rows = vp.diagram_fit(width, height).rows;
             offset = offset.min(vp.height.saturating_sub(rows));
         }
         let new_top = vi.saturating_sub(usize::from(offset));
-        let max_top = vp.total_visual_lines().saturating_sub(vp.height as usize);
-        vp.top = new_top.min(max_top);
+        vp.set_top(new_top);
     }
 }
 
@@ -1308,7 +1215,11 @@ fn clipped_spans(
     out
 }
 
-fn draw(frame: &mut ratatui::Frame, app: &App) {
+fn draw(
+    frame: &mut ratatui::Frame,
+    app: &mut App,
+    cell_pixels: Option<CellPixels>,
+) -> HashMap<u32, kitty::Placement> {
     use ratatui::layout::{Constraint, Direction, Layout};
 
     let chunks = Layout::default()
@@ -1316,6 +1227,23 @@ fn draw(frame: &mut ratatui::Frame, app: &App) {
         .constraints([Constraint::Min(1), Constraint::Length(1)])
         .split(frame.area());
 
+    let (toc_area, body_area) = if app.active().toc_open {
+        let [toc, body] =
+            Layout::horizontal([Constraint::Length(TOC_PANEL_WIDTH), Constraint::Min(20)])
+                .areas(chunks[0]);
+        (Some(toc), body)
+    } else {
+        (None, chunks[0])
+    };
+    app.term_size = (chunks[0].width, chunks[0].height);
+    let show_metadata = app.config.metadata.unwrap_or(true);
+    let active = app.active_mut();
+    active.viewport.width = body_area.width;
+    active.viewport.height = body_area.height;
+    active.viewport.cell_pixels = cell_pixels;
+    active
+        .viewport
+        .ensure_wrap(&active.doc, show_metadata, active.metadata_expanded);
     let active = app.active();
 
     // Body
@@ -1343,12 +1271,7 @@ fn draw(frame: &mut ratatui::Frame, app: &App) {
             continue;
         }
 
-        // Image spacer VisualLines reserve the rows below the main image
-        // line so the kitty image's cell footprint matches the viewport row
-        // budget. Render as empty — the image paints over them. Checked before
-        // indexing `doc.lines` so the metadata block's trailing blank (whose
-        // `logical_index` is a sentinel) never dereferences a real line.
-        if vl.is_spacer {
+        if vl.image_row > 0 || vl.logical_index == viewport::NO_LOGICAL {
             rendered.push(RLine::from(Vec::<RSpan>::new()));
             continue;
         }
@@ -1366,14 +1289,7 @@ fn draw(frame: &mut ratatui::Frame, app: &App) {
         rendered.push(RLine::from(rspans));
     }
 
-    let body_area = if active.toc_open {
-        let split = ratatui::layout::Layout::default()
-            .direction(ratatui::layout::Direction::Horizontal)
-            .constraints([
-                ratatui::layout::Constraint::Length(TOC_PANEL_WIDTH),
-                ratatui::layout::Constraint::Min(20),
-            ])
-            .split(chunks[0]);
+    if let Some(area) = toc_area {
         let toc_items: Vec<ratatui::widgets::ListItem> = active
             .doc
             .headings
@@ -1418,20 +1334,19 @@ fn draw(frame: &mut ratatui::Frame, app: &App) {
             );
         let mut toc_state = ratatui::widgets::ListState::default();
         toc_state.select(selected);
-        frame.render_stateful_widget(toc, split[0], &mut toc_state);
-        split[1]
-    } else {
-        chunks[0]
-    };
+        frame.render_stateful_widget(toc, area, &mut toc_state);
+    }
 
     let para = Paragraph::new(rendered);
     frame.render_widget(para, body_area);
 
-    if matches!(app.mode, Mode::Help) {
-        render_help_popup(frame, chunks[0], app.theme);
+    let popup = matches!(app.mode, Mode::Help).then(|| help_popup_rect(chunks[0]));
+    if let Some(area) = popup {
+        render_help_popup(frame, area, app.theme);
     }
 
     render_status_bar(frame, chunks[1], app);
+    desired_image_placements(app, body_area.x, popup)
 }
 
 const HELP_SECTIONS: &[(&str, &[(&str, &str)])] = &[
@@ -1517,7 +1432,7 @@ fn help_popup_rect(body: ratatui::layout::Rect) -> ratatui::layout::Rect {
     }
 }
 
-fn render_help_popup(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, theme: Theme) {
+fn render_help_popup(frame: &mut ratatui::Frame, popup: ratatui::layout::Rect, theme: Theme) {
     use ratatui::style::{Modifier, Style as RStyle};
     use ratatui::text::{Line as RLine, Span as RSpan};
     use ratatui::widgets::{Block, Borders, Clear, Paragraph};
@@ -1555,7 +1470,6 @@ fn render_help_popup(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, th
         }
     }
 
-    let popup = help_popup_rect(area);
     frame.render_widget(Clear, popup);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -1591,11 +1505,7 @@ fn render_status_bar(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, ap
     let right_path_only = 1 + path_w + 1; // " <path> "
 
     let left_text: String = match &app.mode {
-        Mode::Search { input, reverse } => {
-            let prefix = if *reverse { "?" } else { "/" };
-            let typed: String = input.lines().join("");
-            format!("{prefix}{typed}")
-        }
+        Mode::Search { reverse, .. } => if *reverse { "?" } else { "/" }.into(),
         Mode::LinkSelect { links } => {
             let mut label = String::from(" Open link: ");
             for (i, (content, _)) in links.iter().enumerate().take(9) {
@@ -1615,7 +1525,20 @@ fn render_status_bar(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, ap
             }
         }
     };
-    let left_w = left_text.width();
+    let search_input = match &app.mode {
+        Mode::Search { input, .. } => {
+            let (row, col) = input.cursor();
+            let line = &input.lines()[row];
+            let byte = line.char_indices().nth(col).map_or(line.len(), |(i, _)| i);
+            let preceding: usize = input.lines()[..row].iter().map(String::len).sum();
+            Some((input.lines().join(""), preceding + byte))
+        }
+        _ => None,
+    };
+    let left_w = left_text.width()
+        + search_input
+            .as_ref()
+            .map_or(0, |(text, _)| text.width() + 1);
     // Guarantee at least one blank column between left and right when both
     // are non-empty so the regions stay visually distinct.
     let min_gap = if left_w > 0 { 1 } else { 0 };
@@ -1636,7 +1559,7 @@ fn render_status_bar(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, ap
     };
 
     let left_budget = total.saturating_sub(right_w);
-    let left_fit = if left_w <= left_budget {
+    let left_fit = if left_text.width() <= left_budget {
         left_text
     } else if left_budget == 0 {
         String::new()
@@ -1660,6 +1583,28 @@ fn render_status_bar(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, ap
     let line = format!("{left_fit}{}{right_text}", " ".repeat(pad));
 
     frame.render_widget(Paragraph::new(line).style(style), area);
+    if let Some((text, cursor)) = search_input {
+        use unicode_segmentation::UnicodeSegmentation;
+        let width = left_budget.saturating_sub(1 + usize::from(right_w > 0));
+        if width > 0 && area.height > 0 {
+            let mut start = cursor;
+            let mut col = 0;
+            let caret_width = text[cursor..]
+                .graphemes(true)
+                .next()
+                .map_or(1, |g| g.width().max(1));
+            for grapheme in text[..cursor].graphemes(true).rev() {
+                if col + grapheme.width() + caret_width > width {
+                    break;
+                }
+                col += grapheme.width();
+                start -= grapheme.len();
+            }
+            let field = ratatui::layout::Rect::new(area.x + 1, area.y, width as u16, 1);
+            frame.render_widget(Paragraph::new(&text[start..]).style(style), field);
+            frame.set_cursor_position((field.x + col as u16, field.y));
+        }
+    }
 }
 
 /// Theme-aware (bg, fg) pair for the status row.
@@ -1737,100 +1682,42 @@ fn progress_percent(app: &App) -> u32 {
     ((pos / total) * 100.0).round() as u32
 }
 
-/// Query the terminal for its cell pixel height. Returns 0 if the OS or
-/// terminal doesn't report it (per crossterm docs: "may not be reliably
-/// implemented or default to 0").
-fn query_cell_px_height() -> u32 {
-    match crossterm::terminal::window_size() {
-        Ok(ws) if ws.rows > 0 && ws.height > 0 => (ws.height as u32) / (ws.rows as u32),
-        _ => 0,
-    }
-}
-
-/// Refine image `rows` fields on every `Span::HeadingImage` in
-/// `doc` to match the real terminal cell pixel
-/// height. When `cell_px_height` is 0 (unknown), keeps the conservative
-/// estimate set by layout.
-fn refine_image_rows(doc: &mut layout::RenderedDoc, cell_px_height: u32) {
-    if cell_px_height == 0 {
-        return;
-    }
-    // Build id → real_rows map from doc.images' pixel heights.
-    let mut real_rows: HashMap<u32, u16> = HashMap::new();
-    for img in &doc.images {
-        let r = img.px_height.div_ceil(cell_px_height).max(1) as u16;
-        real_rows.insert(img.id, r);
-    }
-    // Propagate to each `Span::HeadingImage` so `draw()` and
-    // `desired_image_placements()` see the same row count.
-    for line in &mut doc.lines {
-        for span in &mut line.spans {
-            if let layout::Span::HeadingImage { id, rows } = span {
-                if let Some(&r) = real_rows.get(id) {
-                    *rows = r;
-                }
-            }
-        }
-    }
-}
-
-fn desired_image_placements(app: &App) -> HashMap<u32, kitty::Placement> {
+fn desired_image_placements(
+    app: &App,
+    col_offset: u16,
+    popup: Option<ratatui::layout::Rect>,
+) -> HashMap<u32, kitty::Placement> {
     let active = app.active();
-    // Images must start past the ToC panel when it is open.
-    let col_offset: u16 = if active.toc_open { TOC_PANEL_WIDTH } else { 0 };
-    // When the help popup is open, drop placements whose rows intersect the
-    // popup rectangle. Kitty images live on a separate graphics layer, so
-    // without this they would show through the popup; dropping them all
-    // (earlier behavior) also hid images above/below the popup.
-    let popup_rows: Option<(u16, u16)> = if matches!(app.mode, Mode::Help) {
-        let (full_w, body_h) = app.term_size;
-        let popup = help_popup_rect(ratatui::layout::Rect {
-            x: 0,
-            y: 0,
-            width: full_w,
-            height: body_h,
-        });
-        Some((popup.y, popup.y.saturating_add(popup.height)))
-    } else {
-        None
-    };
     let mut out = HashMap::new();
-    // wrap_all emits one VisualLine per screen row (images expand into
-    // N rows: main + spacers), so visual_row just increments by 1 each
-    // iteration and matches the row count used by draw() + the viewport.
-    let body_height = active.viewport.height;
-    for (visual_row, vl) in active.viewport.visible().iter().enumerate() {
-        if vl.logical_index == viewport::NO_LOGICAL || vl.is_spacer || vl.byte_start != 0 {
-            continue;
-        }
-        let logical = &active.doc.lines[vl.logical_index];
-        let vr = visual_row as u16;
-        let image = match logical.kind {
-            layout::LineKind::Mermaid {
-                id, width, height, ..
-            } => {
-                let fit = active.viewport.diagram_fit(width, height);
-                Some((id, fit.rows, fit.scale))
-            }
-            _ => logical.spans.iter().find_map(|span| match span {
-                layout::Span::HeadingImage { id, rows } => Some((*id, *rows, None)),
-                _ => None,
-            }),
-        };
-        let Some((id, rows, scale)) = image else {
+    let mut row = 0;
+    for group in active
+        .viewport
+        .visible()
+        .chunk_by(|a, b| a.logical_index == b.logical_index)
+    {
+        let vr = row;
+        let visible_rows = group.len() as u16;
+        row += visible_rows;
+        let first = &group[0];
+        let Some(line) = active.doc.lines.get(first.logical_index) else {
             continue;
         };
-        let end = vr.saturating_add(rows);
-        // Keep images clear of the status bar and the help popup.
-        if end > body_height || popup_rows.is_some_and(|(top, bottom)| vr < bottom && end > top) {
+        let Some((id, height, fit)) = active.viewport.image(line) else {
+            continue;
+        };
+        if active.viewport.width == 0
+            || popup.is_some_and(|area| vr < area.bottom() && row > area.y)
+        {
             continue;
         }
+        let (scale, crop) = fit.visible_slice(height, first.image_row, visible_rows);
         out.insert(
             id,
             kitty::Placement {
                 col: col_offset,
                 row: vr,
                 scale,
+                crop,
             },
         );
     }
@@ -1904,7 +1791,7 @@ mod renumber_tests {
         // Two H1/H2 images with ids 1 and 2 as layout::build would assign,
         // plus matching Span::HeadingImage / LineKind::Heading references.
         let line = |id: u32, level: u8| Line {
-            spans: vec![Span::HeadingImage { id, rows: 3 }],
+            spans: vec![Span::HeadingImage { id, px_height: 48 }],
             kind: LineKind::Heading {
                 level,
                 id: Some(id),
@@ -1914,16 +1801,8 @@ mod renumber_tests {
             lines: vec![line(1, 1), line(2, 2)],
             headings: vec![],
             images: vec![
-                crate::render::DocumentImage {
-                    id: 1,
-                    png: vec![],
-                    px_height: 1,
-                },
-                crate::render::DocumentImage {
-                    id: 2,
-                    png: vec![],
-                    px_height: 1,
-                },
+                crate::render::DocumentImage { id: 1, png: vec![] },
+                crate::render::DocumentImage { id: 2, png: vec![] },
             ],
             metadata: None,
         }
@@ -1977,15 +1856,17 @@ mod renumber_tests {
             Theme::Dark,
         );
         let active = app.active_mut();
+        active.viewport.cell_pixels = Some(CellPixels::default());
         active.viewport.ensure_wrap(&active.doc, true, false);
 
-        let placements = desired_image_placements(&app);
+        let placements = desired_image_placements(&app, 0, None);
         assert_eq!(
             placements[&1],
             kitty::Placement {
                 col: 0,
                 row: 2,
-                scale: None
+                scale: None,
+                crop: None,
             }
         );
         assert_eq!(
@@ -1993,7 +1874,8 @@ mod renumber_tests {
             kitty::Placement {
                 col: 0,
                 row: 5,
-                scale: None
+                scale: None,
+                crop: None,
             }
         );
     }
@@ -2010,11 +1892,7 @@ mod renumber_tests {
                 },
             }],
             headings: vec![],
-            images: vec![crate::render::DocumentImage {
-                id: 1,
-                png: vec![],
-                px_height: 640,
-            }],
+            images: vec![crate::render::DocumentImage { id: 1, png: vec![] }],
             metadata: None,
         }
     }
@@ -2030,20 +1908,28 @@ mod renumber_tests {
             Theme::Dark,
         );
         for (height, width, toc_open) in [(20, 80, false), (10, 50, true)] {
-            let active = app.active_mut();
-            active.viewport.height = height;
-            active.viewport.width = width;
-            active.toc_open = toc_open;
-            active.viewport.ensure_wrap(&active.doc, false, false);
-            assert_eq!(active.viewport.total_visual_lines(), usize::from(height));
-            assert_eq!(
-                desired_image_placements(&app)[&1],
-                kitty::Placement {
-                    col: if toc_open { TOC_PANEL_WIDTH } else { 0 },
-                    row: 0,
-                    scale: Some(crate::render::ImageScale::Rows(height)),
-                }
-            );
+            app.active_mut().toc_open = toc_open;
+            let col = if toc_open { TOC_PANEL_WIDTH } else { 0 };
+            let backend = ratatui::backend::TestBackend::new(width + col, height + 1);
+            Terminal::new(backend)
+                .unwrap()
+                .draw(|frame| {
+                    let placements = draw(frame, &mut app, Some(CellPixels::default()));
+                    assert_eq!(
+                        app.active().viewport.total_visual_lines(),
+                        usize::from(height)
+                    );
+                    assert_eq!(
+                        placements[&1],
+                        kitty::Placement {
+                            col,
+                            row: 0,
+                            scale: Some(crate::render::ImageScale::Rows(height)),
+                            crop: None,
+                        }
+                    );
+                })
+                .unwrap();
         }
     }
 
@@ -2073,11 +1959,14 @@ mod renumber_tests {
             (event::KeyCode::Char(' '), 7, true),
             (event::KeyCode::Char(' '), 22, false),
             (event::KeyCode::PageUp, 7, true),
-            (event::KeyCode::PageUp, 0, false),
+            (event::KeyCode::PageUp, 0, true),
         ] {
             handle_normal_key(&mut app, &Event::Key(event::KeyEvent::from(key))).unwrap();
             assert_eq!(app.active().viewport.top, top);
-            assert_eq!(desired_image_placements(&app).contains_key(&1), has_diagram);
+            assert_eq!(
+                desired_image_placements(&app, 0, None).contains_key(&1),
+                has_diagram
+            );
         }
     }
 }

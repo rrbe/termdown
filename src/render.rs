@@ -480,12 +480,16 @@ pub fn place<W: Write>(
     col: u16,
     row: u16,
     scale: Option<ImageScale>,
+    crop: Option<SourceRows>,
 ) -> std::io::Result<()> {
+    let crop = crop
+        .map(|part| format!(",y={},h={}", part.y, part.height))
+        .unwrap_or_default();
     // CUP (cursor position) is 1-indexed: row+1, col+1.
     let size = placement_size(scale);
     write!(
         w,
-        "\x1b[{};{}H\x1b_Ga=p,i={id},p={id},C=1,q=2{size};\x1b\\",
+        "\x1b7\x1b[{};{}H\x1b_Ga=p,i={id},p={id},C=1,q=2{size}{crop};\x1b\\\x1b8",
         row + 1,
         col + 1
     )
@@ -513,14 +517,13 @@ pub fn delete_all_for_client<W: Write>(w: &mut W) -> std::io::Result<()> {
 
 // ─── Shared Image Record ────────────────────────────────────────────────────
 
-/// PNG data and pixel height for a document image.
+/// PNG data for a document image.
 /// Stored by id in `RenderedDoc` and transmitted to the terminal
 /// once per TUI session (or emitted directly when cat mode writes to a TTY).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocumentImage {
     pub id: u32,
     pub png: Vec<u8>,
-    pub px_height: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -535,9 +538,41 @@ pub enum ImageScale {
     Rows(u16),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceRows {
+    pub y: u32,
+    pub height: u32,
+}
+
 pub struct ImageFit {
+    pub source_pixels_per_row: f64,
     pub rows: u16,
     pub scale: Option<ImageScale>,
+}
+
+impl ImageFit {
+    pub fn visible_slice(
+        &self,
+        height: u32,
+        first: u16,
+        count: u16,
+    ) -> (Option<ImageScale>, Option<SourceRows>) {
+        if count == self.rows {
+            return (self.scale, None);
+        }
+        let y = (f64::from(first) * self.source_pixels_per_row) as u32;
+        let end = if first + count == self.rows {
+            height
+        } else {
+            (f64::from(first + count) * self.source_pixels_per_row) as u32
+        };
+        let crop = SourceRows { y, height: end - y };
+        let scale = match self.scale {
+            Some(ImageScale::Rows(_)) => Some(ImageScale::Rows(count)),
+            other => other,
+        };
+        (scale, Some(crop))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -581,6 +616,7 @@ impl CellPixels {
             (1.0, None)
         };
         ImageFit {
+            source_pixels_per_row: f64::from(self.height) / factor,
             rows: ((natural_rows * factor).ceil() as u16).clamp(1, rows),
             scale,
         }
@@ -643,13 +679,26 @@ mod kitty_tests {
     }
 
     #[test]
+    fn clipped_diagram_rows_cover_the_source_at_the_original_scale() {
+        let fit = CellPixels::default().fit(320, 640, CellSize { cols: 80, rows: 15 });
+        let (scale, top) = fit.visible_slice(640, 0, 7);
+        let (next_scale, bottom) = fit.visible_slice(640, 7, 8);
+        let (top, bottom) = (top.unwrap(), bottom.unwrap());
+        assert_eq!(scale, Some(ImageScale::Rows(7)));
+        assert_eq!(next_scale, Some(ImageScale::Rows(8)));
+        assert_eq!(top.y, 0);
+        assert_eq!(top.height, bottom.y);
+        assert_eq!(bottom.y + bottom.height, 640);
+    }
+
+    #[test]
     fn place_produces_cursor_move_then_a_eq_p() {
         let mut buf = Vec::new();
-        place(&mut buf, 7, 3, 5, None).unwrap();
+        place(&mut buf, 7, 3, 5, None, None).unwrap();
         let s = String::from_utf8(buf).unwrap();
         // Cursor move is 1-indexed (row+1, col+1), then place by image and
         // placement id with C=1 so kitty doesn't advance the cursor.
-        assert_eq!(s, "\x1b[6;4H\x1b_Ga=p,i=7,p=7,C=1,q=2;\x1b\\");
+        assert_eq!(s, "\x1b7\x1b[6;4H\x1b_Ga=p,i=7,p=7,C=1,q=2;\x1b\\\x1b8");
     }
 
     #[test]
