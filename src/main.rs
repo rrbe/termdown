@@ -33,6 +33,7 @@ fn main() {
         println!("Options:");
         println!("  -h, --help                Show this help message");
         println!("  -V, --version             Show version");
+        println!("  --licenses                Show licenses for embedded syntaxes and themes");
         println!("  --theme <auto|dark|light>  Color theme (default: auto-detect)");
         println!("  --cat                     Force non-interactive cat-style output");
         println!("  --no-bell                 Disable the edge-scroll terminal bell");
@@ -47,6 +48,11 @@ fn main() {
 
     if args.iter().any(|a| a == "--version" || a == "-V") {
         println!("termdown {VERSION}");
+        return;
+    }
+
+    if args.iter().any(|a| a == "--licenses") {
+        print!("{}", two_face::acknowledgement::listing().to_md());
         return;
     }
 

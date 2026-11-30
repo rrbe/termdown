@@ -92,35 +92,22 @@ Water is H~2~O and Einstein said E=mc^2^. Also 10^th^ and x~n+1~.
 
 [1m9. PlantUML / Graphviz[0m
 
+[48;5;236m[38;5;213m ```plantuml                            [0m
 [48;5;236m[38;5;213m @startuml                              [0m
 [48;5;236m[38;5;213m Alice -> Bob: Authentication Request   [0m
 [48;5;236m[38;5;213m Bob --> Alice: Authentication Response [0m
 [48;5;236m[38;5;213m @enduml                                [0m
+[48;5;236m[38;5;213m ```                                    [0m
 
-[48;5;236m[38;5;213m digraph G {      [0m
-[48;5;236m[38;5;213m     rankdir=LR;  [0m
-[48;5;236m[38;5;213m     A -> B -> C; [0m
-[48;5;236m[38;5;213m     A -> C;      [0m
-[48;5;236m[38;5;213m }                [0m
+[48;5;236m[38;5;213m ```dot           [0m
+[48;5;236m[38;5;213m [38;2;233;174;126mdigraph[38;2;227;234;242m [38;2;227;234;242mG[38;2;227;234;242m [38;2;227;234;242m{      [0m
+[48;5;236m[38;5;213m [38;2;227;234;242m    [38;2;102;204;204mrankdir[38;2;233;174;126m=[38;2;227;234;242mLR[38;2;227;234;242m;  [0m
+[48;5;236m[38;5;213m [38;2;227;234;242m    A [38;2;227;234;242m->[38;2;227;234;242m B [38;2;227;234;242m->[38;2;227;234;242m C[38;2;227;234;242m; [0m
+[48;5;236m[38;5;213m [38;2;227;234;242m    A [38;2;227;234;242m->[38;2;227;234;242m C[38;2;227;234;242m;      [0m
+[48;5;236m[38;5;213m [38;2;227;234;242m}                [0m
+[48;5;236m[38;5;213m ```              [0m
 
-[1m10. Code block syntax highlighting[0m
-
-Fenced blocks with a language tag are recognized but the contents are not
-syntax-highlighted today — only the structure is preserved.
-
-[48;5;236m[38;5;213m def fib(n: int) -> int: [0m
-[48;5;236m[38;5;213m     a, b = 0, 1         [0m
-[48;5;236m[38;5;213m     for _ in range(n):  [0m
-[48;5;236m[38;5;213m         a, b = b, a + b [0m
-[48;5;236m[38;5;213m     return a            [0m
-
-[48;5;236m[38;5;213m {                                                  [0m
-[48;5;236m[38;5;213m   "name": "termdown",                              [0m
-[48;5;236m[38;5;213m   "features": ["headings", "tables", "tasklists"], [0m
-[48;5;236m[38;5;213m   "version": "0.2.0"                               [0m
-[48;5;236m[38;5;213m }                                                  [0m
-
-[1m11. Emoji shortcodes[0m
+[1m10. Emoji shortcodes[0m
 
 Shortcodes like :smile:, :rocket:, :tada: should ideally become 😄 🚀 🎉.
 Unicode emoji themselves work fine: 😄 🚀 🎉.
