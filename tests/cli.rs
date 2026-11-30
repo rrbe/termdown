@@ -235,17 +235,19 @@ fn cat_uses_readable_rust_comment_colors_for_each_background() {
             .lines()
             .find(|line| line.contains("comment"))
             .unwrap();
-        assert!(line.starts_with(bg));
+        assert!(line.starts_with(&format!("    {bg}")));
         assert!(line.contains(&format!("{comment} comment")));
     }
 }
 
 #[test]
-fn stdin_rendering_works_without_terminal_warning_when_supported() {
-    let output = run_termdown(&["-"], Some("hello\n"), &[("TERM_PROGRAM", "ghostty")], &[]);
+fn stdin_wraps_paragraphs_inside_the_cat_margin() {
+    let word = "x".repeat(74);
+    let input = format!("{word} end\n");
+    let output = run_termdown(&["-"], Some(&input), &[("TERM_PROGRAM", "ghostty")], &[]);
 
     assert!(output.status.success());
-    assert_eq!(stdout_text(&output), "hello\n");
+    assert_eq!(stdout_text(&output), format!("    {word}\n    end\n"));
     assert!(stderr_text(&output).trim().is_empty());
 }
 
@@ -358,7 +360,7 @@ fn unsupported_terminal_emits_warning_on_stderr() {
     );
 
     assert!(output.status.success());
-    assert_eq!(stdout_text(&output), "hello\n");
+    assert_eq!(stdout_text(&output), "    hello\n");
     let stderr = stderr_text(&output);
     assert!(stderr.contains("termdown: warning: terminal may not support Kitty graphics protocol"));
     assert!(stderr.contains("termdown: headings require Ghostty, Kitty, WezTerm, or iTerm2"));

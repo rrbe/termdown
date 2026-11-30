@@ -1,7 +1,7 @@
 //! Stream a `RenderedDoc` to stdout as ANSI text. Wrapping, quote prefixes,
 //! list indentation, and Kitty image emission all happen here.
 
-use std::io::{BufWriter, Write};
+use std::io::{self, BufWriter, Write};
 
 use crossterm::tty::IsTty;
 
@@ -14,10 +14,44 @@ use crate::style::{
     STRIKETHROUGH_ON, UNDERLINE_OFF, UNDERLINE_ON,
 };
 
+const LEFT_MARGIN: &[u8] = b"    ";
+
+struct IndentedWriter<W> {
+    inner: W,
+    margin: &'static [u8],
+    line_start: bool,
+}
+
+impl<W: Write> Write for IndentedWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        for part in buf.split_inclusive(|&b| b == b'\n') {
+            if self.line_start && part != b"\n" {
+                self.inner.write_all(self.margin)?;
+            }
+            self.inner.write_all(part)?;
+            self.line_start = part.ends_with(b"\n");
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.flush()
+    }
+}
+
 pub fn print(doc: &RenderedDoc, screen: CellSize, colors: &Colors, config: &Config) {
     let stdout = std::io::stdout();
     let display_images = stdout.is_tty();
-    let mut out = BufWriter::new(stdout.lock());
+    let indent = (LEFT_MARGIN.len() as u16).min(screen.cols.saturating_sub(1));
+    let mut out = IndentedWriter {
+        inner: BufWriter::new(stdout.lock()),
+        margin: &LEFT_MARGIN[..usize::from(indent)],
+        line_start: true,
+    };
+    let screen = CellSize {
+        cols: screen.cols - indent,
+        ..screen
+    };
 
     if config.metadata.unwrap_or(true) {
         if let Some(meta) = &doc.metadata {

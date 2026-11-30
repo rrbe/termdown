@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Changed
+- Cat output uses a four-column left margin for text and images. The TUI
+  starts at the left edge of the document pane.
 - **Install & release use [cargo-dist](https://github.com/axodotdev/cargo-dist).**
   Releases include a shell installer, a Windows PowerShell installer, and
   [cargo-binstall](https://github.com/cargo-bins/cargo-binstall)-compatible
