@@ -238,17 +238,15 @@ fn try_load(source: &SystemSource, family: &str, props: &Properties) -> Option<F
     load_from_handle(&handle)
 }
 
-/// Try to load a font at the requested weight.
-///
-/// Try explicit bold family names first because macOS can register them
-/// separately from the regular family.
+/// Try explicit Black and Heavy family names first because macOS can register
+/// them separately from the regular family.
 fn try_font(source: &SystemSource, family: &str, props: &Properties) -> Option<FontRef<'static>> {
-    if props.weight == Weight::BOLD {
+    if props.weight == Weight::BLACK {
         let normal_props = Properties {
             weight: Weight::NORMAL,
             ..*props
         };
-        for suffix in ["Bold", "Demi Bold"] {
+        for suffix in ["Black", "Heavy"] {
             let variant = format!("{family} {suffix}");
             if let Some(font) = try_load(source, &variant, &normal_props) {
                 return Some(font);
@@ -344,7 +342,7 @@ fn resolve_font_set(config: &Config) -> Option<FontSet> {
     let source = new_system_source();
     let props = Properties {
         style: Style::Normal,
-        weight: Weight::BOLD,
+        weight: Weight::BLACK,
         stretch: Stretch::NORMAL,
     };
     let emoji_props = Properties {
