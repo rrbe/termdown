@@ -103,7 +103,6 @@ pub const RESET: &str = "\x1b[0m";
 pub struct Colors {
     pub link: &'static str,
     pub code_fg: &'static str,
-    pub code_bg: &'static str,
     pub quote_bar: &'static str,
     pub quote_text: &'static str,
     pub url: &'static str,
@@ -115,7 +114,6 @@ impl Colors {
             Theme::Dark => Self {
                 link: "\x1b[36m",               // cyan
                 code_fg: "\x1b[38;5;213m",      // pink/magenta
-                code_bg: "\x1b[48;5;236m",      // dark gray background
                 quote_bar: "\x1b[38;5;240m",    // gray
                 quote_text: "\x1b[3;38;5;250m", // italic light gray
                 url: "\x1b[38;5;245m",          // subdued gray
@@ -123,7 +121,6 @@ impl Colors {
             Theme::Light => Self {
                 link: "\x1b[38;5;26m",          // dark blue
                 code_fg: "\x1b[38;5;125m",      // dark magenta
-                code_bg: "\x1b[48;5;253m",      // light gray background
                 quote_bar: "\x1b[38;5;243m",    // medium gray
                 quote_text: "\x1b[3;38;5;242m", // italic medium-dark gray
                 url: "\x1b[38;5;241m",          // dark gray
@@ -134,40 +131,29 @@ impl Colors {
 
 // ─── ANSI Utilities ─────────────────────────────────────────────────────────
 
+/// Take a run of text or one complete ANSI escape, leaving its bytes intact.
+pub fn next_ansi_part(s: &str) -> (&str, &str) {
+    let end = if let Some(csi) = s.strip_prefix("\x1b[") {
+        csi.find(|c: char| ('@'..='~').contains(&c)).map(|i| i + 3)
+    } else if s.starts_with("\x1b_") || s.starts_with("\x1b]") {
+        s.find("\x1b\\").map(|i| i + 2)
+    } else if let Some(rest) = s.strip_prefix('\x1b') {
+        Some(1 + rest.chars().next().map_or(0, char::len_utf8))
+    } else {
+        s.find('\x1b')
+    };
+    s.split_at(end.unwrap_or(s.len()))
+}
+
 /// Strip ANSI escape sequences from a string.
-pub fn strip_ansi(s: &str) -> String {
+pub fn strip_ansi(mut s: &str) -> String {
     let mut result = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            match chars.peek() {
-                Some('[') => {
-                    // CSI sequence: \x1b[ ... <letter>
-                    chars.next();
-                    for nc in chars.by_ref() {
-                        if nc.is_ascii_alphabetic() {
-                            break;
-                        }
-                    }
-                }
-                Some('_') | Some(']') => {
-                    // APC / OSC: consume until ST (\x1b\\)
-                    chars.next();
-                    while let Some(nc) = chars.next() {
-                        if nc == '\x1b' && chars.peek() == Some(&'\\') {
-                            chars.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {
-                    // Unknown escape — skip next char
-                    chars.next();
-                }
-            }
-        } else {
-            result.push(c);
+    while !s.is_empty() {
+        let (part, rest) = next_ansi_part(s);
+        if !part.starts_with('\x1b') {
+            result.push_str(part);
         }
+        s = rest;
     }
     result
 }

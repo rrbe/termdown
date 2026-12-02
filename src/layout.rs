@@ -1,16 +1,20 @@
+use std::sync::LazyLock;
+
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use rayon::prelude::*;
+use two_face::re_exports::syntect::{easy::HighlightLines, parsing::SyntaxSet};
+use two_face::theme::{EmbeddedLazyThemeSet, EmbeddedThemeName};
 
 use crate::config::Config;
 use crate::frontmatter::{self, MetadataInfo};
-use crate::render::HeadingImage;
+use crate::render::DocumentImage;
 use crate::theme::Theme;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RenderedDoc {
     pub lines: Vec<Line>,
     pub headings: Vec<HeadingEntry>,
-    pub images: Vec<HeadingImage>,
+    pub images: Vec<DocumentImage>,
     /// Parsed frontmatter, if the document opens with a YAML (`---`) or TOML
     /// (`+++`) metadata block. The block content never appears in `lines`
     /// regardless of [`config.metadata`]; renderers consult this field
@@ -34,6 +38,12 @@ pub enum LineKind {
     CodeBlock {
         lang: Option<String>,
     },
+    Mermaid {
+        id: u32,
+        width: u32,
+        height: u32,
+        labels: String,
+    },
     BlockQuote {
         depth: u8,
     },
@@ -53,7 +63,7 @@ pub enum Span {
     },
     HeadingImage {
         id: u32,
-        rows: u16,
+        px_height: u32,
     },
     Link {
         content: String,
@@ -77,8 +87,6 @@ pub struct Style {
 pub enum Color {
     /// 256-color index (what the existing style.rs already emits).
     Indexed(u8),
-    /// Truecolor fallback for future use.
-    #[allow(dead_code)] // Reserved for TUI pipeline.
     Rgb(u8, u8, u8),
 }
 
@@ -94,7 +102,7 @@ struct ListState {
     counter: u64,
 }
 
-pub fn build(md: &str, config: &Config, theme: Theme) -> RenderedDoc {
+pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> RenderedDoc {
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_STRIKETHROUGH);
     opts.insert(Options::ENABLE_TABLES);
@@ -104,7 +112,7 @@ pub fn build(md: &str, config: &Config, theme: Theme) -> RenderedDoc {
     // The `metadata` config knob gates *display*, not parsing.
     opts.insert(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS);
     opts.insert(Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS);
-    let parser = Parser::new_ext(md, opts);
+    let mut parser = Parser::new_ext(md, opts);
 
     let mut lines: Vec<Line> = Vec::new();
     let mut spans: Vec<Span> = Vec::new();
@@ -113,7 +121,7 @@ pub fn build(md: &str, config: &Config, theme: Theme) -> RenderedDoc {
     let mut pending_link_url: Option<String> = None;
     let mut heading_level: u8 = 0;
     let mut heading_text = String::new();
-    let mut images: Vec<HeadingImage> = Vec::new();
+    let mut images: Vec<DocumentImage> = Vec::new();
     let mut headings: Vec<HeadingEntry> = Vec::new();
     // Deferred so all H1-H3 rasterizations can run in parallel after the parse.
     struct Pending {
@@ -124,7 +132,6 @@ pub fn build(md: &str, config: &Config, theme: Theme) -> RenderedDoc {
     let mut pending_headings: Vec<Pending> = Vec::new();
     let mut quote_depth: u8 = 0;
     let mut list_stack: Vec<ListState> = Vec::new();
-    let mut in_code_block: Option<Option<String>> = None;
     let mut table_rows: Vec<Vec<Vec<Span>>> = Vec::new();
     let mut current_row: Vec<Vec<Span>> = Vec::new();
     let mut in_table_header = false;
@@ -147,7 +154,7 @@ pub fn build(md: &str, config: &Config, theme: Theme) -> RenderedDoc {
         }
     }
 
-    for event in parser {
+    while let Some(event) = parser.next() {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 push_block_gap(&mut lines);
@@ -283,16 +290,6 @@ pub fn build(md: &str, config: &Config, theme: Theme) -> RenderedDoc {
             Event::Text(t) => {
                 if heading_level > 0 {
                     heading_text.push_str(&t);
-                } else if let Some(lang) = in_code_block.clone() {
-                    for line in t.lines() {
-                        lines.push(Line {
-                            spans: vec![Span::Text {
-                                content: line.to_string(),
-                                style: Style::default(),
-                            }],
-                            kind: LineKind::CodeBlock { lang: lang.clone() },
-                        });
-                    }
                 } else {
                     text_buf.push_str(&t);
                 }
@@ -374,15 +371,43 @@ pub fn build(md: &str, config: &Config, theme: Theme) -> RenderedDoc {
             Event::Start(Tag::CodeBlock(kind)) => {
                 push_block_gap(&mut lines);
                 let lang = match kind {
-                    pulldown_cmark::CodeBlockKind::Fenced(s) if !s.is_empty() => {
-                        Some(s.to_string())
+                    pulldown_cmark::CodeBlockKind::Fenced(info) if !info.is_empty() => {
+                        Some(info.into_string())
                     }
                     _ => None,
                 };
-                in_code_block = Some(lang);
-            }
-            Event::End(TagEnd::CodeBlock) => {
-                in_code_block = None;
+                let mut source = String::new();
+                for event in parser.by_ref() {
+                    match event {
+                        Event::Text(text) => source.push_str(&text),
+                        Event::End(TagEnd::CodeBlock) => break,
+                        _ => {}
+                    }
+                }
+                let language = lang.as_deref().and_then(|s| s.split_whitespace().next());
+                if render_mermaid && language == Some("mermaid") {
+                    if let Some(diagram) = crate::mermaid::render(&source, theme) {
+                        let id = images.len() as u32 + 1;
+                        images.push(DocumentImage {
+                            id,
+                            png: diagram.png,
+                            px_width: diagram.width,
+                            px_height: diagram.height,
+                        });
+                        lines.push(Line {
+                            spans: Vec::new(),
+                            kind: LineKind::Mermaid {
+                                id,
+                                width: diagram.width,
+                                height: diagram.height,
+                                labels: diagram.labels,
+                            },
+                        });
+                        continue;
+                    }
+                }
+                let highlighter = language.and_then(|token| code_highlighter(token, theme));
+                push_code_lines(&mut lines, &source, &lang, highlighter);
             }
 
             Event::Rule => {
@@ -577,8 +602,6 @@ pub fn build(md: &str, config: &Config, theme: Theme) -> RenderedDoc {
             Event::SoftBreak | Event::HardBreak => {
                 if heading_level > 0 {
                     heading_text.push(' ');
-                } else if in_code_block.is_some() {
-                    // no-op — the Text event already split on newlines.
                 } else {
                     flush_text(&mut text_buf, &mut spans, &style);
                     let kind = if quote_depth > 0 {
@@ -615,28 +638,18 @@ pub fn build(md: &str, config: &Config, theme: Theme) -> RenderedDoc {
         .map(|p| crate::render::render_heading(&p.text, p.level, config, theme))
         .collect();
 
-    // Walk in document order so image IDs are deterministic across runs.
-    let mut next_image_id: u32 = 1;
+    // Assign heading IDs in document order after the diagrams.
     for (p, result) in pending_headings.into_iter().zip(results) {
         if let Some((png, px_width, px_height)) = result {
-            let id = next_image_id;
-            next_image_id += 1;
-            // Conservative upper bound; TUI refines once it knows cell pixel height.
-            let rows = match p.level {
-                1 => 6,
-                2 => 4,
-                _ => 3,
-            };
-            images.push(HeadingImage {
+            let id = images.len() as u32 + 1;
+            images.push(DocumentImage {
                 id,
                 png,
-                cols: 0,
-                rows,
                 px_width,
                 px_height,
             });
             let line = &mut lines[p.line_index];
-            line.spans = vec![Span::HeadingImage { id, rows }];
+            line.spans = vec![Span::HeadingImage { id, px_height }];
             line.kind = LineKind::Heading {
                 level: p.level,
                 id: Some(id),
@@ -649,6 +662,60 @@ pub fn build(md: &str, config: &Config, theme: Theme) -> RenderedDoc {
         headings,
         images,
         metadata,
+    }
+}
+
+static CODE_SYNTAXES: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_no_newlines);
+
+fn code_highlighter(language: &str, theme: Theme) -> Option<HighlightLines<'static>> {
+    static THEMES: LazyLock<EmbeddedLazyThemeSet> = LazyLock::new(two_face::theme::extra);
+
+    let token = if language.eq_ignore_ascii_case("shell") {
+        "sh"
+    } else {
+        language
+    };
+    let syntax = CODE_SYNTAXES.find_syntax_by_token(token)?;
+    let palette = match theme {
+        Theme::Dark => EmbeddedThemeName::ColdarkDark,
+        Theme::Light => EmbeddedThemeName::ColdarkCold,
+    };
+    Some(HighlightLines::new(syntax, &THEMES[palette]))
+}
+
+fn push_code_lines(
+    lines: &mut Vec<Line>,
+    source: &str,
+    lang: &Option<String>,
+    mut highlighter: Option<HighlightLines<'_>>,
+) {
+    for line in source.lines() {
+        let tokens = highlighter
+            .as_mut()
+            .and_then(|h| h.highlight_line(line, &CODE_SYNTAXES).ok());
+        let spans = match tokens {
+            Some(tokens) => tokens
+                .into_iter()
+                .map(|(token, text)| {
+                    let fg = token.foreground;
+                    Span::Text {
+                        content: text.to_owned(),
+                        style: Style {
+                            fg: Some(Color::Rgb(fg.r, fg.g, fg.b)),
+                            ..Style::default()
+                        },
+                    }
+                })
+                .collect(),
+            None => vec![Span::Text {
+                content: line.to_owned(),
+                style: Style::default(),
+            }],
+        };
+        lines.push(Line {
+            spans,
+            kind: LineKind::CodeBlock { lang: lang.clone() },
+        });
     }
 }
 
@@ -931,7 +998,7 @@ mod tests {
 
     fn build_plain(md: &str) -> RenderedDoc {
         let cfg = Config::default();
-        super::build(md, &cfg, Theme::Dark)
+        super::build(md, &cfg, Theme::Dark, false)
     }
 
     #[test]
@@ -940,6 +1007,42 @@ mod tests {
         assert!(doc.lines.iter().any(
             |l| matches!(l.kind, LineKind::Body) && spans_plain_text(&l.spans) == "hello world"
         ));
+    }
+
+    #[test]
+    fn renders_each_mermaid_block_and_keeps_invalid_source() {
+        let doc = super::build(
+            "## Diagrams\n\n```mermaid\nflowchart LR\nA[Ready & set] --> B[Done]\n```\n\n\
+             ```mermaid\nsequenceDiagram\nAlice->>Bob: Hello\n```\n\n\
+             ```mermaid\nthis is invalid\n```\n\nAfter the diagrams.\n",
+            &Config::default(),
+            Theme::Dark,
+            true,
+        );
+        let diagrams: Vec<_> = doc
+            .lines
+            .iter()
+            .filter_map(|line| match line.kind {
+                LineKind::Mermaid {
+                    id, width, height, ..
+                } => Some((id, width, height)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(diagrams.len(), 2);
+        for (id, width, height) in diagrams {
+            let image = doc.images.iter().find(|image| image.id == id).unwrap();
+            assert!(image.png.starts_with(b"\x89PNG\r\n\x1a\n"));
+            assert!(width > 0 && height > 0);
+        }
+        assert!(doc.lines.iter().any(|line| {
+            matches!(&line.kind, LineKind::CodeBlock { lang: Some(lang) } if lang == "mermaid")
+                && spans_plain_text(&line.spans) == "this is invalid"
+        }));
+        assert_eq!(
+            spans_plain_text(&doc.lines.last().unwrap().spans),
+            "After the diagrams."
+        );
     }
 
     fn spans_plain_text(spans: &[Span]) -> String {
@@ -1120,6 +1223,27 @@ mod tests {
             )
         });
         assert!(has_lang);
+    }
+
+    #[test]
+    fn renders_code_block_contents() {
+        for (md, expected) in [
+            ("```rust\nlet value = 42;\n```", vec!["let value = 42;"]),
+            ("> ~~~~ lang extra\r\n> ```\r\n> ~~~~~", vec!["```"]),
+            ("```\n```", vec![]),
+            ("````md\n```", vec!["```"]),
+            ("```rust", vec![]),
+            ("~~~rust 注释\t'例'\u{1b}\u{9b}\n~~~", vec![]),
+            ("    indented", vec!["indented"]),
+        ] {
+            let doc = build_plain(md);
+            let text: Vec<_> = doc
+                .lines
+                .iter()
+                .map(|line| spans_plain_text(&line.spans))
+                .collect();
+            assert_eq!(text, expected, "{md:?}");
+        }
     }
 
     #[test]

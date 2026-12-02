@@ -5,6 +5,61 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- Cat output uses a two-column left margin for text and images. The TUI
+  starts at the left edge of the document pane.
+- Fenced code blocks display their contents with language-specific text colors.
+- **Install & release use [cargo-dist](https://github.com/axodotdev/cargo-dist).**
+  Releases include a shell installer, a Windows PowerShell installer, and
+  [cargo-binstall](https://github.com/cargo-bins/cargo-binstall)-compatible
+  archives. The same release tag triggers publishing to crates.io through a
+  separate workflow.
+- The repository `install.sh` supports both cargo-dist and legacy archives.
+  Re-run the install command to update.
+
+## [0.7.0] - 2026-07-30
+
+### Added
+- **Live reload (`--watch` / `-w`).** `termdown --watch FILE` watches the file
+  and re-renders the TUI preview whenever it changes on disk — built for a
+  two-pane "edit on one side, preview on the other" workflow. Scroll position,
+  Table-of-Contents and metadata fold state, and any active search are
+  preserved across reloads, and a `[watch]` marker shows in the status bar.
+  Editor atomic saves (write-temp-then-rename) are handled by watching the
+  parent directory. Also configurable via `watch = true` in
+  `~/.config/termdown/config.toml` (default off; TUI only).
+- **Heading-image cache.** Rasterized H1–H3 heading PNGs are memoized by
+  `(level, theme, text)`, so a live reload re-rasterizes only headings whose
+  text actually changed — a body-only edit re-renders near-instantly.
+
+### Fixed
+- **TUI headings remain visible while scrolling in iTerm2.** Heading placements
+  are now replaced in place, and off-screen placements no longer evict cached
+  image data.
+- **iTerm2 Kitty responses no longer leak into TUI input.** Protocol responses
+  are filtered before key dispatch, preventing them from triggering commands.
+
+## [0.6.1] - 2026-06-08
+
+### Fixed
+- **`cargo install termdown` no longer fails on Linux servers without the
+  fontconfig dev package.** font-kit now links fontconfig via `dlopen` on
+  Linux, so building requires neither `libfontconfig1-dev`/`fontconfig-devel`
+  nor `pkg-config`. font-kit still pulls `freetype-sys` on Linux, but when no
+  system freetype is found it compiles its bundled copy statically (only a C
+  toolchain is needed — already required for any native Rust build). If
+  `libfontconfig` is also missing at run time, termdown degrades to its bundled
+  font instead of panicking. System font discovery (including CJK headings)
+  still works whenever fontconfig is present.
+- **Bundled fallback font was a corrupt HTML file, not a font** (shipped this
+  way since v0.1.0). The fallback only ever runs when no system font resolves,
+  so on machines with fonts it stayed invisible; on a font-less server it meant
+  headings silently degraded to plain text. Replaced with the real
+  OFL-licensed Source Serif 4 SemiBold, and added a test that parses the
+  bundled font so a bad asset can't regress.
+
 ## [0.6.0] - 2026-05-31
 
 ### Added
@@ -14,7 +69,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`[metadata · key=value, …]`); TUI shows the same line and can expand it
   to an inline key/value box with the new `m` key. A blank row follows the
   summary for visual separation. Opt out entirely via `metadata = false`
-  in `~/.config/termdown/config.toml`. See `docs/adr/0001-metadata-block-handling.md`.
+  in `~/.config/termdown/config.toml`.
 
 ### Changed
 - **Config location moved to the XDG path.** termdown now reads
@@ -117,6 +172,8 @@ First release published to [crates.io](https://crates.io/crates/termdown).
 Initial release: direct-output Markdown renderer with H1–H3 headings
 rasterized to PNG and painted via the Kitty graphics protocol.
 
+[0.7.0]: https://github.com/rrbe/termdown/releases/tag/v0.7.0
+[0.6.1]: https://github.com/rrbe/termdown/releases/tag/v0.6.1
 [0.6.0]: https://github.com/rrbe/termdown/releases/tag/v0.6.0
 [0.5.1]: https://github.com/rrbe/termdown/releases/tag/v0.5.1
 [0.5.0]: https://github.com/rrbe/termdown/releases/tag/v0.5.0

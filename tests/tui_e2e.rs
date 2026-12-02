@@ -1,0 +1,288 @@
+#![cfg(unix)]
+
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use std::io::{Read, Write};
+use std::sync::mpsc::{channel, Receiver};
+use std::time::{Duration, Instant};
+
+struct Terminal {
+    master: Box<dyn MasterPty + Send>,
+    input: Box<dyn Write + Send>,
+    child: Box<dyn Child + Send + Sync>,
+    output: Receiver<Vec<u8>>,
+    parser: vt100::Parser,
+    bytes: Vec<u8>,
+    _directory: tempfile::TempDir,
+}
+
+fn size(rows: u16, cols: u16, cell_height: u16) -> PtySize {
+    PtySize {
+        rows,
+        cols,
+        pixel_width: cols * 8,
+        pixel_height: rows * cell_height,
+    }
+}
+
+impl Terminal {
+    fn open(markdown: &str, size: PtySize) -> Self {
+        let directory = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("doc.md"), markdown).unwrap();
+        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_termdown"));
+        command.args(["--no-bell", "--theme", "dark", "doc.md"]);
+        command.cwd(directory.path());
+        command.env("XDG_CONFIG_HOME", directory.path());
+        command.env("TERM", "xterm-kitty");
+        command.env("TERM_PROGRAM", "kitty");
+        command.env_remove("TMUX");
+        command.env_remove("STY");
+
+        let pair = native_pty_system().openpty(size).unwrap();
+        let child = pair.slave.spawn_command(command).unwrap();
+        drop(pair.slave);
+        let input = pair.master.take_writer().unwrap();
+        let mut reader = pair.master.try_clone_reader().unwrap();
+        let (tx, output) = channel();
+        std::thread::spawn(move || {
+            let mut buf = [0; 8192];
+            while let Ok(n) = reader.read(&mut buf) {
+                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let mut term = Self {
+            master: pair.master,
+            child,
+            input,
+            output,
+            parser: vt100::Parser::new(size.rows, size.cols, 0),
+            bytes: vec![],
+            _directory: directory,
+        };
+        term.wait("initial status bar", |t| {
+            t.row(size.rows - 1).contains("doc.md")
+        });
+        term
+    }
+
+    fn send(&mut self, keys: &[u8]) {
+        self.input.write_all(keys).unwrap();
+        self.input.flush().unwrap();
+    }
+
+    fn row(&self, row: u16) -> String {
+        let screen = self.parser.screen();
+        screen.contents_between(row, 0, row, screen.size().1)
+    }
+
+    fn wait(&mut self, condition: &str, ready: impl Fn(&Self) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(8);
+        while !ready(self) {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let next = self.output.recv_timeout(remaining).unwrap_or_else(|e| {
+                panic!("{condition}: {e}\n{}", self.parser.screen().contents())
+            });
+            let start = self.bytes.len().saturating_sub(3);
+            self.bytes.extend_from_slice(&next);
+            if self.bytes[start..].windows(4).any(|s| s == b"\x1b[6n") {
+                self.send(b"\x1b[1;1R");
+            }
+            self.parser.process(&next);
+            assert!(
+                Instant::now() <= deadline,
+                "{condition}\n{}",
+                self.parser.screen().contents()
+            );
+        }
+    }
+
+    fn resize(&mut self, size: PtySize) {
+        self.parser.set_size(size.rows, size.cols);
+        self.master.resize(size).unwrap();
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn heading_jump_and_forward_scroll_agree_on_the_last_page() {
+    let body: String = (0..16).map(|n| format!("row-{n:02}\n\n")).collect();
+    let mut term = Terminal::open(&(body + "#### END"), size(8, 64, 16));
+    term.send(b"]");
+    term.wait("last heading at the bottom of the page", |t| {
+        t.row(6).trim_end() == "END"
+    });
+    let top = term.row(0);
+    term.send(b"\x1b[B\x1b[6~/");
+    term.wait("processed Down and PageDown", |t| t.row(7).starts_with('/'));
+    assert_eq!(term.row(0), top);
+    assert_eq!(term.row(6).trim_end(), "END");
+}
+
+#[test]
+fn contents_tracks_heading_jumps_within_the_last_page() {
+    let body: String = (0..16).map(|n| format!("row-{n:02}\n\n")).collect();
+    let mut term = Terminal::open(&(body + "#### First\n\n#### Second"), size(8, 64, 16));
+    for (key, heading) in [("]]t", "Second"), ("\x1b[B[", "First"), ("]", "Second")] {
+        term.send(key.as_bytes());
+        term.wait(heading, |t| {
+            (0..7).any(|r| {
+                t.row(r)
+                    .split_once('│')
+                    .is_some_and(|(entry, _)| entry.trim() == heading)
+                    && t.parser.screen().cell(r, 6).unwrap().inverse()
+            }) && t.row(6).ends_with("Second")
+        });
+    }
+}
+
+#[test]
+fn opening_contents_keeps_the_paragraph_at_the_top() {
+    let body: String = (0..20)
+        .map(|n| format!("P{n:02}-{}\n\n", "x".repeat(48)))
+        .collect();
+    let mut term = Terminal::open(&body, size(9, 64, 16));
+    term.send(b"\x1b[6~");
+    term.wait("page begins at P04", |t| t.row(0).starts_with("P04-"));
+    term.send(b"t");
+    term.wait("same paragraph beside contents", |t| {
+        let row = t.row(0);
+        row.contains("Contents") && row.contains("P04-")
+    });
+}
+
+#[test]
+fn reflow_round_trip_keeps_the_offset_inside_a_paragraph() {
+    let body: String = (0..400).map(|n| format!("{n:03} ")).collect();
+    let mut term = Terminal::open(&body, size(9, 64, 16));
+    term.send(b"\x1b[6~");
+    term.wait("wrapped line begins at word 128", |t| {
+        t.row(0).starts_with("128 ")
+    });
+    let before = term.row(0);
+    term.send(b"t");
+    term.wait("same word visible beside contents", |t| {
+        t.row(0).contains("Contents") && t.row(0).contains("128")
+    });
+    term.send(b"t");
+    term.wait("original wrapped line restored", |t| t.row(0) == before);
+}
+
+#[test]
+fn search_caret_tracks_the_insertion_point() {
+    let mut term = Terminal::open("body", size(8, 64, 16));
+    term.send(b"/abc");
+    term.wait("search text", |t| t.row(7).starts_with("/abc"));
+    term.send(b"\x1b[D");
+    term.wait("caret over c", |t| {
+        t.row(7).starts_with("/abc")
+            && !t.parser.screen().hide_cursor()
+            && t.parser.screen().cursor_position() == (7, 3)
+    });
+    term.send(b"X");
+    term.wait("insert before c", |t| {
+        t.row(7).starts_with("/abXc")
+            && !t.parser.screen().hide_cursor()
+            && t.parser.screen().cursor_position() == (7, 4)
+    });
+    term.send("中".as_bytes());
+    term.wait("wide character moves the caret two columns", |t| {
+        t.row(7).starts_with("/abX中c") && t.parser.screen().cursor_position() == (7, 6)
+    });
+    term.resize(size(8, 5, 16));
+    term.wait("caret and insertion text fit a narrow prompt", |t| {
+        t.row(7).starts_with("/X中c") && t.parser.screen().cursor_position() == (7, 4)
+    });
+}
+
+#[test]
+fn search_moves_and_inserts_around_a_whole_emoji() {
+    let body: String = (0..16).map(|n| format!("row-{n:02}\n\n")).collect();
+    let mut term = Terminal::open(&(body + "target !👩‍💻-X"), size(8, 64, 16));
+    term.send("/👩‍💻X".as_bytes());
+    term.send(b"\x1b[D\x1b[D");
+    term.wait("caret before emoji", |t| {
+        t.row(7).contains('X') && t.parser.screen().cursor_position() == (7, 1)
+    });
+    term.send(b"!\x1b[C");
+    term.wait("caret after emoji", |t| {
+        t.row(7).starts_with("/!") && t.parser.screen().cursor_position() == (7, 4)
+    });
+    term.send(b"-\r");
+    term.wait("edited query finds the target", |t| {
+        t.row(6).starts_with("target ")
+    });
+}
+
+fn heading_page() -> String {
+    String::from("# Heading\n\n")
+        + &(0..24)
+            .map(|n| format!("BODY{n:02}\n\n"))
+            .collect::<String>()
+}
+
+#[test]
+fn scrolling_clips_and_restores_the_heading_image() {
+    let mut term = Terminal::open(&heading_page(), size(24, 64, 12));
+    term.wait("initial image", |t| {
+        String::from_utf8_lossy(&t.bytes).contains("a=p,i=1,p=1")
+    });
+    term.bytes.clear();
+    term.send(b"\x1b[B");
+    term.wait("image cropped by one cell at row one", |t| {
+        String::from_utf8_lossy(&t.bytes)
+            .split("\x1b\\")
+            .any(|packet| {
+                packet.contains("\x1b[1;1H\x1b_Ga=p,i=1,p=1") && packet.contains(",y=12,")
+            })
+    });
+    term.bytes.clear();
+    term.send(b"\x1b[A");
+    term.wait("whole image restored at row one", |t| {
+        String::from_utf8_lossy(&t.bytes)
+            .split("\x1b\\")
+            .any(|packet| packet.contains("\x1b[1;1H\x1b_Ga=p,i=1,p=1") && !packet.contains(",y="))
+    });
+}
+
+#[test]
+fn resized_heading_reserves_the_same_rows_as_a_fresh_open() {
+    let doc = heading_page();
+    let after = size(24, 65, 32);
+    let fresh = Terminal::open(&doc, after);
+    let first_body = |t: &Terminal| (0..23).find(|&r| t.row(r) == "BODY00").unwrap();
+    let expected = first_body(&fresh);
+    let before = size(24, 64, 12);
+    let mut term = Terminal::open(&doc, before);
+    let original = first_body(&term);
+    assert_ne!(original, expected);
+    term.resize(after);
+    term.wait("immediate resize matches a fresh open", |t| {
+        t.row(expected).trim_end() == "BODY00"
+    });
+    term.send(b"/abc");
+    term.wait("search caret before resize", |t| {
+        t.row(23).starts_with("/abc") && t.parser.screen().cursor_position() == (23, 4)
+    });
+    term.bytes.clear();
+    term.resize(before);
+    term.wait("body and image after resizing", |t| {
+        let output = String::from_utf8_lossy(&t.bytes);
+        let Some((_, frame)) = output.rsplit_once("\x1b[2J") else {
+            return false;
+        };
+        let Some((_, uploaded)) = frame.split_once("a=t,i=1,") else {
+            return false;
+        };
+        t.row(original).trim_end() == "BODY00"
+            && uploaded.contains("a=p,i=1,p=1")
+            && !t.parser.screen().hide_cursor()
+            && t.parser.screen().cursor_position() == (23, 4)
+    });
+}

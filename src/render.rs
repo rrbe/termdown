@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::sync::{Mutex, OnceLock};
+
 use ab_glyph::{point, Font, GlyphId, GlyphImageFormat, PxScale, ScaleFont};
 use base64::Engine;
 use image::codecs::png::PngEncoder;
@@ -268,18 +271,65 @@ fn draw_raster_glyph(
 
 // ─── Heading Rendering ──────────────────────────────────────────────────────
 
+/// Process-global cache of rasterized heading PNGs, keyed on
+/// `(level, theme, font fingerprint, text)`. Rasterization (glyph drawing + PNG
+/// encoding) is the dominant cost of a render, so live-reload re-renders only
+/// headings whose text actually changed — everything else is served from here.
+/// The configured heading fonts are folded into the key via
+/// [`font_fingerprint`]: a normal CLI run has one constant config, but keying on
+/// it keeps the global cache correct if the same text is ever rendered under
+/// different font configs in one process (e.g. shared test runs, or future
+/// library use). Mirrors the `FONT_DATA_CACHE` pattern in `font.rs`.
+/// Rasterized heading: PNG bytes plus pixel `(width, height)`.
+type RenderedHeading = (Vec<u8>, u32, u32);
+/// `(level, theme, font fingerprint, text)` — see [`HEADING_CACHE`].
+type HeadingCacheKey = (u8, Theme, String, String);
+static HEADING_CACHE: OnceLock<Mutex<HashMap<HeadingCacheKey, RenderedHeading>>> = OnceLock::new();
+
+/// Soft cap so a long editing session that churns through many distinct
+/// heading texts can't grow the cache without bound. Each entry is a few KB.
+const HEADING_CACHE_CAP: usize = 1024;
+
+/// Fold the configured heading fonts into a single stable string so the heading
+/// cache key distinguishes renders made under different font configs. The unit
+/// separator (`\u{1f}`) can't appear in a font name, so the three slots never
+/// collide. Resolved platform defaults aren't included: they're constant for
+/// the process, so an all-unset config is correctly shared.
+fn font_fingerprint(config: &Config) -> String {
+    let h = &config.font.heading;
+    format!(
+        "{}\u{1f}{}\u{1f}{}",
+        h.latin.as_deref().unwrap_or(""),
+        h.cjk.as_deref().unwrap_or(""),
+        h.emoji.as_deref().unwrap_or(""),
+    )
+}
+
 /// Render heading text to a PNG image. Returns `None` if font loading or
 /// PNG encoding fails (caller should fall back to ANSI text).
 ///
 /// Returns the PNG bytes and the image's pixel dimensions `(width, height)`.
 /// The TUI needs the pixel height to compute how many terminal rows the image
 /// occupies (`ceil(height / cell_pixel_height)`); cat mode ignores it.
+///
+/// Results are memoized in [`HEADING_CACHE`]; a cache hit skips all
+/// rasterization. The lock is held only for the brief get / insert, never
+/// across the expensive rasterization, so distinct headings still rasterize in
+/// parallel under `layout::build`'s rayon `par_iter`.
 pub fn render_heading(
     text: &str,
     level: u8,
     config: &Config,
     theme: Theme,
 ) -> Option<(Vec<u8>, u32, u32)> {
+    let cache = HEADING_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key: HeadingCacheKey = (level, theme, font_fingerprint(config), text.to_owned());
+    if let Ok(map) = cache.lock() {
+        if let Some(hit) = map.get(&key) {
+            return Some(hit.clone());
+        }
+    }
+
     let st = style::heading_style(level, theme);
     let fonts = font::get_fonts(level, config)?;
     let scale = PxScale {
@@ -315,7 +365,15 @@ pub fn render_heading(
     PngEncoder::new(&mut buf)
         .write_image(img.as_raw(), img_w, img_h, image::ExtendedColorType::Rgba8)
         .ok()?;
-    Some((buf, img_w, img_h))
+
+    let result = (buf, img_w, img_h);
+    if let Ok(mut map) = cache.lock() {
+        if map.len() >= HEADING_CACHE_CAP {
+            map.clear();
+        }
+        map.insert(key, result.clone());
+    }
+    Some(result)
 }
 
 // ─── Kitty Graphics Protocol ────────────────────────────────────────────────
@@ -341,7 +399,7 @@ pub fn drain_iterm2_acks() {
 }
 
 /// Encode PNG data as a Kitty graphics protocol escape sequence.
-pub fn kitty_display(png: &[u8]) -> String {
+pub fn kitty_display(png: &[u8], scale: Option<ImageScale>) -> String {
     use base64::engine::general_purpose::STANDARD;
     let b64 = STANDARD.encode(png);
     let mut out = String::new();
@@ -355,7 +413,8 @@ pub fn kitty_display(png: &[u8]) -> String {
         let m = if end == total { "0" } else { "1" };
         if first {
             first = false;
-            out.push_str(&format!("\x1b_Gf=100,a=T,q=2,m={m};{chunk}\x1b\\"));
+            let size = placement_size(scale);
+            out.push_str(&format!("\x1b_Gf=100,a=T,q=2,m={m}{size};{chunk}\x1b\\"));
         } else {
             out.push_str(&format!("\x1b_Gm={m};{chunk}\x1b\\"));
         }
@@ -407,25 +466,47 @@ pub fn transmit<W: Write>(w: &mut W, id: u32, png: &[u8]) -> std::io::Result<()>
 /// cursor position; the `x` and `y` APC keys are source-image pixel offsets
 /// (for cropping), not terminal cell coordinates.
 ///
+/// The placement id matches the globally-unique image id. Reusing that pair
+/// moves the existing placement instead of stacking another copy.
+///
 /// The `C=1` flag tells Kitty to NOT advance the cursor after placement.
 /// Without it, placing a tall image near the bottom of the screen would
 /// push the cursor past the last row, causing the terminal to scroll the
 /// entire visible region upward — this snowballs across frames and
 /// produces the "status bar creeps upward on each scroll" failure.
-pub fn place<W: Write>(w: &mut W, id: u32, col: u16, row: u16) -> std::io::Result<()> {
+pub fn place<W: Write>(
+    w: &mut W,
+    id: u32,
+    col: u16,
+    row: u16,
+    scale: Option<ImageScale>,
+    crop: Option<SourceRows>,
+) -> std::io::Result<()> {
+    let crop = crop
+        .map(|part| format!(",y={},h={}", part.y, part.height))
+        .unwrap_or_default();
     // CUP (cursor position) is 1-indexed: row+1, col+1.
+    let size = placement_size(scale);
     write!(
         w,
-        "\x1b[{};{}H\x1b_Ga=p,i={id},C=1,q=2;\x1b\\",
+        "\x1b7\x1b[{};{}H\x1b_Ga=p,i={id},p={id},C=1,q=2{size}{crop};\x1b\\\x1b8",
         row + 1,
         col + 1
     )
 }
 
+fn placement_size(scale: Option<ImageScale>) -> String {
+    match scale {
+        Some(ImageScale::Columns(cols)) => format!(",c={cols}"),
+        Some(ImageScale::Rows(rows)) => format!(",r={rows}"),
+        None => String::new(),
+    }
+}
+
 /// Delete a single placement of `id`. Keeps the cached image data so future
 /// `place` calls on the same id are cheap.
 pub fn delete_placement<W: Write>(w: &mut W, id: u32) -> std::io::Result<()> {
-    write!(w, "\x1b_Ga=d,d=i,i={id},q=2;\x1b\\")
+    write!(w, "\x1b_Ga=d,d=i,i={id},p={id},q=2;\x1b\\")
 }
 
 /// Delete `id`'s placements AND free its cached image data (`d=I`, capital).
@@ -444,25 +525,112 @@ pub fn delete_all_for_client<W: Write>(w: &mut W) -> std::io::Result<()> {
 
 // ─── Shared Image Record ────────────────────────────────────────────────────
 
-/// PNG data + cell dimensions for a rendered heading image.
+/// PNG data and pixel dimensions for a document image.
 /// Stored by id in `RenderedDoc` and transmitted to the terminal
-/// once per TUI session (or emitted directly in cat mode).
-///
-/// `rows` is the number of terminal cell rows the image occupies. This is
-/// a conservative estimate at layout time (based on heading level) and is
-/// refined by `tui::mod::refine_image_rows` once the real terminal cell
-/// pixel height is known. `px_height` preserves the exact PNG height so
-/// the refinement step can compute `ceil(px_height / cell_pixel_height)`.
-// TODO: remove #[allow(dead_code)] once Task 1.5 wires up image production
-#[allow(dead_code)]
+/// once per TUI session (or emitted directly when cat mode writes to a TTY).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HeadingImage {
+pub struct DocumentImage {
     pub id: u32,
     pub png: Vec<u8>,
-    pub cols: u16,
-    pub rows: u16,
     pub px_width: u32,
     pub px_height: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellSize {
+    pub cols: u16,
+    pub rows: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImageScale {
+    Columns(u16),
+    Rows(u16),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SourceRows {
+    pub y: u32,
+    pub height: u32,
+}
+
+pub struct ImageFit {
+    pub source_pixels_per_row: f64,
+    pub rows: u16,
+    pub scale: Option<ImageScale>,
+}
+
+impl ImageFit {
+    pub fn visible_slice(
+        &self,
+        height: u32,
+        first: u16,
+        count: u16,
+    ) -> (Option<ImageScale>, Option<SourceRows>) {
+        if count == self.rows {
+            return (self.scale, None);
+        }
+        let y = (f64::from(first) * self.source_pixels_per_row) as u32;
+        let end = if first + count == self.rows {
+            height
+        } else {
+            (f64::from(first + count) * self.source_pixels_per_row) as u32
+        };
+        let crop = SourceRows { y, height: end - y };
+        let scale = match self.scale {
+            Some(ImageScale::Rows(_)) => Some(ImageScale::Rows(count)),
+            other => other,
+        };
+        (scale, Some(crop))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CellPixels {
+    pub width: u32,
+    pub height: u32,
+}
+
+impl Default for CellPixels {
+    fn default() -> Self {
+        Self {
+            width: 8,
+            height: 16,
+        }
+    }
+}
+
+impl CellPixels {
+    pub fn query() -> Option<Self> {
+        let ws = crossterm::terminal::window_size().ok()?;
+        let width = u32::from(ws.width).checked_div(u32::from(ws.columns))?;
+        let height = u32::from(ws.height).checked_div(u32::from(ws.rows))?;
+        (width > 0 && height > 0).then_some(Self { width, height })
+    }
+
+    /// Decide how many rows to reserve and which axis, if any, limits the image.
+    pub fn fit(self, width: u32, height: u32, area: CellSize) -> ImageFit {
+        let natural_cols = f64::from(width) / f64::from(self.width);
+        let natural_rows = f64::from(height) / f64::from(self.height);
+        let cols = area.cols.max(1);
+        let rows = area.rows.max(1);
+        let horizontal_scale = f64::from(cols) / natural_cols;
+        let vertical_scale = f64::from(rows) / natural_rows;
+        // Some terminals stretch to the exact cell rectangle when both axes
+        // are given. Send only the limiting axis to preserve the aspect ratio.
+        let (factor, scale) = if horizontal_scale < 1.0 && horizontal_scale <= vertical_scale {
+            (horizontal_scale, Some(ImageScale::Columns(cols)))
+        } else if vertical_scale < 1.0 {
+            (vertical_scale, Some(ImageScale::Rows(rows)))
+        } else {
+            (1.0, None)
+        };
+        ImageFit {
+            source_pixels_per_row: f64::from(self.height) / factor,
+            rows: ((natural_rows * factor).ceil() as u16).clamp(1, rows),
+            scale,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -497,21 +665,58 @@ mod kitty_tests {
     }
 
     #[test]
-    fn place_produces_cursor_move_then_a_eq_p() {
-        let mut buf = Vec::new();
-        place(&mut buf, 7, 3, 5).unwrap();
-        let s = String::from_utf8(buf).unwrap();
-        // Cursor move is 1-indexed (row+1, col+1), then place by id with
-        // C=1 so kitty doesn't advance the cursor after placement.
-        assert_eq!(s, "\x1b[6;4H\x1b_Ga=p,i=7,C=1,q=2;\x1b\\");
+    fn display_transmits_and_displays() {
+        let s = kitty_display(b"\x89PNG\r\n", None);
+        assert!(s.starts_with("\x1b_Gf=100,a=T,q=2"));
+        assert!(s.ends_with("\x1b\\"));
     }
 
     #[test]
-    fn delete_placement_sends_d_i() {
+    fn fitted_images_only_send_the_limiting_axis() {
+        let pixels = CellPixels::default();
+        let area = CellSize { cols: 80, rows: 15 };
+        for (width, height, rows, scale, kitty_size) in [
+            (608, 176, 11, None, ""),
+            (800, 200, 10, Some(ImageScale::Columns(80)), ",c=80"),
+            (320, 640, 15, Some(ImageScale::Rows(15)), ",r=15"),
+        ] {
+            let fit = pixels.fit(width, height, area);
+            assert_eq!(fit.rows, rows);
+            assert_eq!(fit.scale, scale);
+            let display = kitty_display(b"png", fit.scale);
+            assert!(display.starts_with(&format!("\x1b_Gf=100,a=T,q=2,m=0{kitty_size};")));
+        }
+    }
+
+    #[test]
+    fn clipped_diagram_rows_cover_the_source_at_the_original_scale() {
+        let fit = CellPixels::default().fit(320, 640, CellSize { cols: 80, rows: 15 });
+        let (scale, top) = fit.visible_slice(640, 0, 7);
+        let (next_scale, bottom) = fit.visible_slice(640, 7, 8);
+        let (top, bottom) = (top.unwrap(), bottom.unwrap());
+        assert_eq!(scale, Some(ImageScale::Rows(7)));
+        assert_eq!(next_scale, Some(ImageScale::Rows(8)));
+        assert_eq!(top.y, 0);
+        assert_eq!(top.height, bottom.y);
+        assert_eq!(bottom.y + bottom.height, 640);
+    }
+
+    #[test]
+    fn place_produces_cursor_move_then_a_eq_p() {
+        let mut buf = Vec::new();
+        place(&mut buf, 7, 3, 5, None, None).unwrap();
+        let s = String::from_utf8(buf).unwrap();
+        // Cursor move is 1-indexed (row+1, col+1), then place by image and
+        // placement id with C=1 so kitty doesn't advance the cursor.
+        assert_eq!(s, "\x1b7\x1b[6;4H\x1b_Ga=p,i=7,p=7,C=1,q=2;\x1b\\\x1b8");
+    }
+
+    #[test]
+    fn delete_placement_preserves_cached_image() {
         let mut buf = Vec::new();
         delete_placement(&mut buf, 9).unwrap();
         let s = String::from_utf8(buf).unwrap();
-        assert_eq!(s, "\x1b_Ga=d,d=i,i=9,q=2;\x1b\\");
+        assert_eq!(s, "\x1b_Ga=d,d=i,i=9,p=9,q=2;\x1b\\");
     }
 
     #[test]
@@ -520,5 +725,79 @@ mod kitty_tests {
         delete_all_for_client(&mut buf).unwrap();
         let s = String::from_utf8(buf).unwrap();
         assert_eq!(s, "\x1b_Ga=d,d=A,q=2;\x1b\\");
+    }
+}
+
+#[cfg(test)]
+mod heading_cache_tests {
+    use super::*;
+    use crate::config::Config;
+
+    #[test]
+    fn render_heading_is_cached_keyed_by_level_theme_font_text() {
+        let cfg = Config::default();
+        let fp = font_fingerprint(&cfg);
+        // A unique string so this test never aliases another's cache entry.
+        let text = "Heading Cache Probe — δοκιμή 测试";
+
+        let first = render_heading(text, 1, &cfg, Theme::Dark).expect("heading should render");
+
+        // The (level, theme, font, text) key is now memoized.
+        {
+            let map = HEADING_CACHE.get().unwrap().lock().unwrap();
+            assert!(map.contains_key(&(1u8, Theme::Dark, fp.clone(), text.to_owned())));
+        }
+
+        // A second call returns the identical bytes (served from cache).
+        let second = render_heading(text, 1, &cfg, Theme::Dark).expect("heading should render");
+        assert_eq!(first, second, "cached render must be byte-identical");
+
+        // Theme is part of the key: a different theme is a distinct entry.
+        let _light = render_heading(text, 1, &cfg, Theme::Light).expect("heading should render");
+        let map = HEADING_CACHE.get().unwrap().lock().unwrap();
+        assert!(map.contains_key(&(1u8, Theme::Light, fp, text.to_owned())));
+    }
+
+    #[test]
+    fn rendered_heading_pngs_are_valid_nonblank_and_scale_by_level() {
+        let cfg = Config::default();
+        let titles = [
+            "🚀 H1 标题 with emoji 中文",
+            "✨ H2 标题 with emoji 中文",
+            "🧪 H3 标题 with emoji 中文",
+        ];
+        let images: Vec<_> = titles
+            .iter()
+            .enumerate()
+            .map(|(index, title)| {
+                let (png, _, _) = render_heading(title, index as u8 + 1, &cfg, Theme::Dark)
+                    .expect("heading should render");
+                image::load_from_memory_with_format(&png, ImageFormat::Png)
+                    .expect("heading should be a valid PNG")
+                    .to_rgba8()
+            })
+            .collect();
+
+        assert!(images[0].height() > images[1].height());
+        assert!(images[1].height() > images[2].height());
+        for image in images {
+            assert!(image.width() > 100);
+            let nonblank = image.pixels().filter(|pixel| pixel[3] > 0).count();
+            assert!(nonblank * 20 >= (image.width() * image.height()) as usize);
+        }
+    }
+
+    #[test]
+    fn font_fingerprint_distinguishes_configs() {
+        let mut a = Config::default();
+        a.font.heading.latin = Some("Inter".to_string());
+        let mut b = Config::default();
+        b.font.heading.latin = Some("Charter".to_string());
+        assert_ne!(font_fingerprint(&a), font_fingerprint(&b));
+        // An all-unset config is stable and shared.
+        assert_eq!(
+            font_fingerprint(&Config::default()),
+            font_fingerprint(&Config::default())
+        );
     }
 }

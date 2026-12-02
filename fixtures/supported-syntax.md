@@ -195,12 +195,28 @@ Reference-style image:
 
 ## 9. Code blocks
 
-Fenced block with language tag:
+Syntax-highlighted Rust, Python and JSON:
 
 ```rust
 fn main() {
     let greeting = "Hello, termdown!";
     println!("{}", greeting);
+}
+```
+
+```python
+def fib(n: int) -> int:
+    a, b = 0, 1
+    for _ in range(n):
+        a, b = b, a + b
+    return a
+```
+
+```json
+{
+  "name": "termdown",
+  "features": ["headings", "tables", "tasklists"],
+  "version": "0.2.0"
 }
 ```
 
@@ -286,6 +302,41 @@ After the long heading above, this short paragraph anchors the test so the headi
 Body text mixes 中文、English、ASCII punctuation, and emoji 🌍 within the same line.
 
 > 引用块里也放几个字符：💡 🛠 📦
+
+## 13. Mermaid diagrams
+
+A flowchart:
+
+```mermaid
+flowchart LR
+    A[Start] --> B{Decision}
+    B -->|Yes| C[Do thing]
+    B -->|No| D[Skip]
+    C --> E[End]
+    D --> E
+```
+
+A sequence diagram:
+
+```mermaid
+sequenceDiagram
+    Alice->>Bob: Hello Bob
+    Bob-->>Alice: Hi Alice
+    Alice-)Bob: See you later!
+```
+
+A class diagram:
+
+```mermaid
+classDiagram
+    class Animal {
+        +String name
+        +int age
+        +makeSound() void
+    }
+    Animal <|-- Dog
+    Animal <|-- Cat
+```
 
 ## End
 

@@ -2,8 +2,7 @@
 //! tracks the cursor + debounce timing that drives the live preview.
 //!
 //! This is the **filesystem** browser — distinct from the Table of Contents
-//! ("Contents") panel, which lists the *headings of one document*. See
-//! `CONTEXT.md` for the 目录 terminology collision.
+//! ("Contents") panel, which lists the *headings of one document*.
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;

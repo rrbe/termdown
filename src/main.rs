@@ -3,6 +3,7 @@ mod config;
 mod font;
 mod frontmatter;
 mod layout;
+mod mermaid;
 mod render;
 mod style;
 mod theme;
@@ -14,7 +15,7 @@ use std::io::{self, Read};
 use crate::config::ThemeChoice;
 
 use crossterm::tty::IsTty;
-use terminal_size::{terminal_size, Width};
+use terminal_size::{terminal_size, Height, Width};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -33,9 +34,11 @@ fn main() {
         println!("Options:");
         println!("  -h, --help                Show this help message");
         println!("  -V, --version             Show version");
+        println!("  --licenses                Show licenses for embedded syntaxes and themes");
         println!("  --theme <auto|dark|light>  Color theme (default: auto-detect)");
         println!("  --cat                     Force non-interactive cat-style output");
         println!("  --no-bell                 Disable the edge-scroll terminal bell");
+        println!("  -w, --watch               Watch the file and live-reload on save (TUI only)");
         println!();
         println!("By default, passing FILE opens it in the interactive TUI, and");
         println!("passing a directory opens the File Browser (j/k move, Enter opens, q quits).");
@@ -50,14 +53,23 @@ fn main() {
         return;
     }
 
+    if args.iter().any(|a| a == "--licenses") {
+        print!("{}", two_face::acknowledgement::listing().to_md());
+        return;
+    }
+
     let cat_flag = args.iter().any(|a| a == "--cat");
     let no_bell_flag = args.iter().any(|a| a == "--no-bell");
+    let watch_flag = args.iter().any(|a| a == "--watch" || a == "-w");
 
-    check_terminal_support();
+    let graphics_supported = supports_kitty_graphics();
 
     let mut config = config::load();
     if no_bell_flag {
         config.bell = Some(false);
+    }
+    if watch_flag {
+        config.watch = Some(true);
     }
 
     // Parse --theme flag (takes precedence over config). An unrecognized value
@@ -118,9 +130,17 @@ fn main() {
         && !path_is_dir
         && matches!(file_arg.as_deref(), Some(p) if p != "-");
 
+    // Watching only makes sense for the interactive TUI: cat mode renders once
+    // and stdin has no path to re-read. Warn only when the user explicitly
+    // asked for it via the flag (a config `watch = true` stays silent).
+    if watch_flag && !want_tui {
+        eprintln!("termdown: --watch only applies to the interactive TUI; ignoring");
+    }
+
     if want_tui {
         let path = file_arg.expect("want_tui implies a file path");
-        tui::run(&path, &config, theme);
+        let watch = config.watch.unwrap_or(false);
+        tui::run(&path, &config, theme, watch, graphics_supported);
         return;
     }
 
@@ -139,9 +159,8 @@ fn main() {
         }),
     };
 
-    let term_width = terminal_size()
-        .map(|(Width(w), _)| w as usize)
-        .unwrap_or(80);
+    let (Width(cols), Height(rows)) = terminal_size().unwrap_or((Width(80), Height(24)));
+    let screen = render::CellSize { cols, rows };
 
     let colors = crate::style::Colors::for_theme(theme);
 
@@ -151,10 +170,15 @@ fn main() {
     // we don't trip Ghostty's Secure Keyboard Entry auto-enable heuristic,
     // which treats `~ECHO` as a password prompt.
     #[cfg(unix)]
-    let saved_termios = needs_echo_suppression().then(disable_echo);
+    let saved_termios = is_iterm2().then(disable_echo);
 
-    let doc = layout::build(&md, &config, theme);
-    cat::print(&doc, term_width, &colors, &config);
+    let doc = layout::build(
+        &md,
+        &config,
+        theme,
+        graphics_supported && io::stdout().is_tty(),
+    );
+    cat::print(&doc, screen, &colors, &config);
 
     #[cfg(unix)]
     {
@@ -167,30 +191,34 @@ fn main() {
     }
 }
 
-fn check_terminal_support() {
+fn supports_kitty_graphics() -> bool {
     let term_program = std::env::var("TERM_PROGRAM")
         .unwrap_or_default()
         .to_lowercase();
     let term = std::env::var("TERM").unwrap_or_default().to_lowercase();
 
-    let likely_supported = term_program == "ghostty"
+    // Multiplexer panes can inherit terminal markers from the outer session.
+    if term_program == "tmux"
+        || term.starts_with("tmux")
+        || term.starts_with("screen")
+        || std::env::var_os("TMUX").is_some()
+        || std::env::var_os("STY").is_some()
+    {
+        return false;
+    }
+
+    term_program == "ghostty"
         || term_program == "kitty"
         || term_program == "wezterm"
         || term_program == "iterm.app"
         || term.contains("kitty")
         || term.contains("ghostty")
-        || std::env::var("KITTY_WINDOW_ID").is_ok();
-
-    if !likely_supported {
-        eprintln!("termdown: warning: terminal may not support Kitty graphics protocol");
-        eprintln!("termdown: headings require Ghostty, Kitty, WezTerm, or iTerm2");
-    }
+        || std::env::var("KITTY_WINDOW_ID").is_ok()
 }
 
 // ─── UNIX Terminal State ────────────────────────────────────────────────────
 
-#[cfg(unix)]
-fn needs_echo_suppression() -> bool {
+fn is_iterm2() -> bool {
     std::env::var("TERM_PROGRAM")
         .map(|v| v.eq_ignore_ascii_case("iTerm.app"))
         .unwrap_or(false)

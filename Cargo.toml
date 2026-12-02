@@ -1,6 +1,6 @@
 [package]
 name = "termdown"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2021"
 description = "Render Markdown with large-font headings in the terminal via Kitty graphics protocol"
 license = "Apache-2.0"
@@ -19,6 +19,7 @@ exclude = [
     "install.sh",
     "uninstall.sh",
     "Cross.toml",
+    "dist-workspace.toml",
 ]
 
 [dependencies]
@@ -27,19 +28,41 @@ base64 = "0.22"
 crossterm = "0.28"
 font-kit = "0.14"
 image = { version = "0.25", default-features = false, features = ["png"] }
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+notify = "8"
 pulldown-cmark = "0.13"
 ratatui = "0.29"
 rayon = "1"
-regex = "1"
+resvg = { version = "0.47", default-features = false, features = ["text", "system-fonts"] }
 serde = { version = "1", features = ["derive"] }
 terminal_size = "0.4"
 toml = "0.8"
 tui-textarea = "0.7"
+two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
+unicode-segmentation = "1"
 unicode-width = "0.2"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+# On Linux, font-kit talks to fontconfig. Use the dlopen variant so building
+# termdown does NOT require the fontconfig dev package or pkg-config — the
+# shared library is loaded lazily at runtime instead. This keeps
+# `cargo install termdown` working on bare servers. macOS/Windows use
+# CoreText/DirectWrite and never pull fontconfig.
+[target.'cfg(target_os = "linux")'.dependencies]
+font-kit = { version = "0.14", features = ["source-fontconfig-dlopen"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+portable-pty = "0.9"
+tempfile = "3"
+vt100 = "0.15"
+
 [profile.release]
 strip = true
 lto = true
+
+# The profile that 'dist' builds release binaries with. Inherit the release
+# profile verbatim (fat LTO + strip) so published binaries match `cargo install`.
+[profile.dist]
+inherits = "release"

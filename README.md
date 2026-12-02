@@ -2,7 +2,7 @@
 
 [中文文档](README_CN.md)
 
-Render Markdown with large-font headings in the terminal using the Kitty graphics protocol.
+termdown uses the Kitty graphics protocol to render Markdown with large-font headings in the terminal, providing a reading experience closer to a GUI Markdown reader.
 
 <table>
 <tr>
@@ -11,22 +11,20 @@ Render Markdown with large-font headings in the terminal using the Kitty graphic
 </tr>
 </table>
 
-## Motivation
+## Features
 
-Inspired by [glow](https://github.com/charmbracelet/glow) and [mdfried](https://github.com/benjajaja/mdfried).
+termdown rasterizes H1-H3 headings as PNG images and draws them directly in the terminal through the Kitty graphics protocol. It provides two modes:
 
-glow is a great terminal Markdown renderer, but headings are only distinguished by ANSI bold/color -- they can't actually be displayed at a larger size. mdfried supports image-rendered headings, but requires entering a TUI.
+- **Interactive TUI** (default) -- `termdown README.md` provides a vim/less-like experience with paging, search, a table of contents, and link navigation for longer documents.
+- **Direct output** -- `termdown --cat README.md` prints rendered Markdown like `cat`, making it suitable for short documents. Piped or redirected output uses text headings instead of Kitty images.
 
-termdown rasterizes H1-H3 headings as PNG and paints them via the Kitty graphics protocol. Two modes share the same renderer:
+H4-H6 headings always use ANSI bold text instead of simulating more font sizes and weights that could reduce readability in a terminal.
 
-- **Interactive TUI** (default when a file is given) -- vim-style browser with search, Table of Contents, and link-follow navigation for longer documents.
-- **Direct output** (`--cat`, or automatic when stdout is piped / input comes from stdin) -- dump rendered Markdown straight into your terminal.
-
-H4-H6 headings always fall back to ANSI bold text.
+Fenced `mermaid` blocks, including flowcharts and sequence diagrams, render as diagrams in the TUI and in `--cat` on supported terminals. Diagrams follow the selected theme and scale to fit the available space. Pipes, redirects, and blocks that cannot be rendered show the Mermaid source.
 
 ## Installation
 
-### From crates.io (recommended, requires Rust)
+### Cargo
 
 ```sh
 cargo install termdown
@@ -34,32 +32,51 @@ cargo install termdown
 
 Installs into `~/.cargo/bin/`. Requires Rust 1.95+.
 
-### Prebuilt binary (no Rust toolchain needed)
+### Install script
+
+**macOS / Linux:**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/rrbe/termdown/master/install.sh | bash
 ```
 
-Defaults to `/usr/local/bin`. Override the target directory with `TERMDOWN_INSTALL_DIR`.
+Installs to `/usr/local/bin` by default. Set `TERMDOWN_INSTALL_DIR` to override it.
+
+**Windows (PowerShell):**
+
+```powershell
+powershell -ExecutionPolicy Bypass -c "irm https://github.com/rrbe/termdown/releases/latest/download/termdown-installer.ps1 | iex"
+```
+
+The macOS/Linux command is a compatibility wrapper: it understands both the new
+cargo-dist archive layout and the legacy archive layout. The Windows installer
+is available on releases built with cargo-dist. **To update, just re-run the
+install command.**
+
+Or, with [`cargo-binstall`](https://github.com/cargo-bins/cargo-binstall) (fetches the prebuilt binary, no compile):
+
+```sh
+cargo binstall termdown
+```
 
 <details>
-<summary>Manual download (no script)</summary>
+<summary>Manual download</summary>
 
 ```sh
 TARGET=aarch64-apple-darwin
 BASE="https://github.com/rrbe/termdown/releases/latest/download"
 
-curl -LO "${BASE}/termdown-${TARGET}.tar.gz"
-curl -LO "${BASE}/SHA256SUMS"
-grep "termdown-${TARGET}.tar.gz" SHA256SUMS | shasum -a 256 -c -
+curl -LO "${BASE}/termdown-${TARGET}.tar.xz"
+curl -LO "${BASE}/termdown-${TARGET}.tar.xz.sha256"
+shasum -a 256 -c "termdown-${TARGET}.tar.xz.sha256"
 
-tar xzf "termdown-${TARGET}.tar.gz"
-sudo mv termdown /usr/local/bin/
+tar xf "termdown-${TARGET}.tar.xz"
+sudo mv "termdown-${TARGET}/termdown" /usr/local/bin/
 ```
 
 </details>
 
-### From git (latest development snapshot)
+### Install from source
 
 ```sh
 cargo install --git https://github.com/rrbe/termdown
@@ -67,19 +84,24 @@ cargo install --git https://github.com/rrbe/termdown
 
 ## Uninstall
 
+If you installed from crates.io:
+
+```sh
+cargo uninstall termdown
+```
+
+If you installed from the shell installer:
+
 ```sh
 curl -fsSL https://raw.githubusercontent.com/rrbe/termdown/master/uninstall.sh | bash
 ```
 
-<details>
-<summary>Manual uninstall</summary>
+Manual cleanup:
 
 ```sh
 rm $(which termdown)
 rm -rf ~/.config/termdown
 ```
-
-</details>
 
 ## Usage
 
@@ -94,20 +116,25 @@ cat notes.md | termdown
 # Pick a theme; show help
 termdown --theme light README.md
 termdown --help
+
+# Live preview: re-render on every save (edit in your editor, watch here)
+termdown --watch notes.md
 ```
 
-The full CLI reference, TUI key bindings, configuration, and known issues live in the **[Usage Guide](docs/USAGE.md)**. Configuration is optional and lives at `~/.config/termdown/config.toml` -- see [`config.example.toml`](config.example.toml) for every default.
+## Documentation
+
+- [Usage guide](docs/USAGE.md)
+- [Project overview](docs/OVERVIEW.md)
+- Configuration and defaults: [`config.example.toml`](config.example.toml)
+- Configuration file: `~/.config/termdown/config.toml`
 
 ## Terminal Support
 
-Requires a terminal with **Kitty graphics protocol** support:
+Requires a terminal with **Kitty graphics protocol** support, such as:
 
-- [Ghostty](https://ghostty.org)
 - [Kitty](https://sw.kovidgoyal.net/kitty/)
-- [WezTerm](https://wezfurlong.org/wezterm/)
 - [iTerm2](https://iterm2.com)
-
-On unsupported terminals, termdown prints a warning and heading images may not display correctly. H4-H6 headings always render as plain ANSI bold text.
+- [Ghostty](https://ghostty.org)
 
 ## License
 

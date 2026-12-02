@@ -26,6 +26,11 @@ fn run_termdown(
     command.env_remove("USERPROFILE");
     command.env_remove("XDG_CONFIG_HOME");
 
+    // Terminal capabilities are set by each test, independently of the runner.
+    for key in ["TERM", "TERM_PROGRAM", "KITTY_WINDOW_ID", "TMUX", "STY"] {
+        command.env_remove(key);
+    }
+
     if stdin.is_some() {
         command.stdin(Stdio::piped());
     }
@@ -202,12 +207,78 @@ fn version_flag_prints_version() {
 }
 
 #[test]
-fn stdin_rendering_works_without_terminal_warning_when_supported() {
-    let output = run_termdown(&["-"], Some("hello\n"), &[("TERM_PROGRAM", "ghostty")], &[]);
+fn licenses_include_embedded_syntax_and_theme_notices() {
+    let output = run_termdown(&["--licenses"], None, &[], &[]);
+    assert!(output.status.success());
+    let notices = stdout_text(&output);
+    assert!(notices.contains("# Syntaxes"));
+    assert!(notices.contains("# Themes"));
+    assert!(notices.contains("Copyright (c) 2019 Son A. Pham"));
+    assert!(notices.contains("Permission is hereby granted"));
+}
+
+#[test]
+fn cat_renders_code_with_theme_foreground_colors() {
+    for (theme, comment) in [
+        ("light", "\x1b[38;2;60;82;109m"),
+        ("dark", "\x1b[38;2;141;161;185m"),
+    ] {
+        let output = run_termdown(
+            &["--cat", "--theme", theme],
+            Some("```rust\n// comment\n\n    42\n```\n"),
+            &[],
+            &[],
+        );
+        assert!(output.status.success());
+        let stdout = stdout_text(&output);
+        assert_eq!(strip_ansi(&stdout), "  // comment\n\n      42\n");
+        assert!(stdout.contains(&format!("{comment} comment")));
+        assert!(!stdout.contains("\x1b[48;"));
+    }
+}
+
+#[test]
+fn stdin_wraps_paragraphs_inside_the_cat_margin() {
+    let word = "x".repeat(76);
+    let input = format!("{word} end\n");
+    let output = run_termdown(&["-"], Some(&input), &[("TERM_PROGRAM", "ghostty")], &[]);
 
     assert!(output.status.success());
-    assert_eq!(stdout_text(&output), "hello\n");
+    assert_eq!(stdout_text(&output), format!("  {word}\n  end\n"));
     assert!(stderr_text(&output).trim().is_empty());
+}
+
+#[test]
+fn stdin_renders_quietly_in_tmux_with_inherited_kitty_markers() {
+    let output = run_termdown(
+        &["-"],
+        Some("hello\n"),
+        &[
+            ("TERM", "tmux-256color"),
+            ("TERM_PROGRAM", "kitty"),
+            ("KITTY_WINDOW_ID", "1"),
+        ],
+        &[],
+    );
+    assert!(output.status.success());
+    assert_eq!(stdout_text(&output), "  hello\n");
+    assert!(stderr_text(&output).is_empty());
+}
+
+#[test]
+fn piped_mermaid_output_keeps_source() {
+    let output = run_termdown(
+        &["--theme", "dark", "-"],
+        Some("```mermaid\nflowchart LR\nA[开始] --> B[结束]\n```\n"),
+        &[("TERM_PROGRAM", "ghostty")],
+        &[],
+    );
+    assert!(output.status.success());
+    let stdout = stdout_text(&output);
+    assert!(!stdout.contains("\x1b_G"));
+    let stdout = strip_ansi(&stdout);
+    assert!(stdout.contains("flowchart LR"));
+    assert!(stdout.contains("A[开始] --> B[结束]"));
 }
 
 #[test]
@@ -278,19 +349,17 @@ fn html_inline_tags_map_to_ansi_and_block_renders_dim() {
 }
 
 #[test]
-fn unsupported_terminal_emits_warning_on_stderr() {
+fn unrecognized_terminal_renders_quietly() {
     let output = run_termdown(
         &["-"],
         Some("hello\n"),
+        &[("TERM_PROGRAM", "new-terminal"), ("TERM", "xterm-256color")],
         &[],
-        &["TERM_PROGRAM", "TERM", "KITTY_WINDOW_ID"],
     );
 
     assert!(output.status.success());
-    assert_eq!(stdout_text(&output), "hello\n");
-    let stderr = stderr_text(&output);
-    assert!(stderr.contains("termdown: warning: terminal may not support Kitty graphics protocol"));
-    assert!(stderr.contains("termdown: headings require Ghostty, Kitty, WezTerm, or iTerm2"));
+    assert_eq!(stdout_text(&output), "  hello\n");
+    assert!(stderr_text(&output).is_empty());
 }
 
 #[test]
