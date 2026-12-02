@@ -249,7 +249,7 @@ fn stdin_wraps_paragraphs_inside_the_cat_margin() {
 }
 
 #[test]
-fn tmux_overrides_inherited_kitty_markers() {
+fn stdin_renders_quietly_in_tmux_with_inherited_kitty_markers() {
     let output = run_termdown(
         &["-"],
         Some("hello\n"),
@@ -261,7 +261,8 @@ fn tmux_overrides_inherited_kitty_markers() {
         &[],
     );
     assert!(output.status.success());
-    assert!(stderr_text(&output).contains("terminal may not support Kitty graphics protocol"));
+    assert_eq!(stdout_text(&output), "  hello\n");
+    assert!(stderr_text(&output).is_empty());
 }
 
 #[test]
@@ -348,19 +349,17 @@ fn html_inline_tags_map_to_ansi_and_block_renders_dim() {
 }
 
 #[test]
-fn unsupported_terminal_emits_warning_on_stderr() {
+fn unrecognized_terminal_renders_quietly() {
     let output = run_termdown(
         &["-"],
         Some("hello\n"),
+        &[("TERM_PROGRAM", "new-terminal"), ("TERM", "xterm-256color")],
         &[],
-        &["TERM_PROGRAM", "TERM", "KITTY_WINDOW_ID"],
     );
 
     assert!(output.status.success());
     assert_eq!(stdout_text(&output), "  hello\n");
-    let stderr = stderr_text(&output);
-    assert!(stderr.contains("termdown: warning: terminal may not support Kitty graphics protocol"));
-    assert!(stderr.contains("termdown: headings require Ghostty, Kitty, WezTerm, or iTerm2"));
+    assert!(stderr_text(&output).is_empty());
 }
 
 #[test]
