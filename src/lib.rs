@@ -123,9 +123,6 @@ pub fn run() {
         if file_arg.is_some() {
             cli_error("--render reads Markdown from stdin and does not accept FILE");
         }
-    } else if !graphics_supported {
-        eprintln!("termdown: warning: terminal may not support Kitty graphics protocol");
-        eprintln!("termdown: headings require Ghostty, Kitty, WezTerm, or iTerm2");
     }
 
     // TUI is the default when we have a real file path and stdout is a
@@ -177,7 +174,7 @@ pub fn run() {
         );
         let stdout = io::stdout();
         let mut out = BufWriter::new(stdout.lock());
-        cat::write_ansi(&mut out, &doc, term_width, &colors, &config, None)
+        cat::write_ansi(&mut out, &doc, term_width, &colors, &config)
             .and_then(|()| out.flush())
             .unwrap_or_else(|e| {
                 eprintln!("termdown: failed to write rendered output: {e}");

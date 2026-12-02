@@ -63,7 +63,7 @@ pub enum Span {
     },
     HeadingImage {
         id: u32,
-        rows: u16,
+        px_height: u32,
     },
     Link {
         content: String,
@@ -140,7 +140,7 @@ pub fn build_with_options(
     // The `metadata` config knob gates *display*, not parsing.
     opts.insert(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS);
     opts.insert(Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS);
-    let mut parser = Parser::new_ext(md, opts).into_offset_iter();
+    let mut parser = Parser::new_ext(md, opts);
 
     let mut lines: Vec<Line> = Vec::new();
     let mut spans: Vec<Span> = Vec::new();
@@ -182,7 +182,7 @@ pub fn build_with_options(
         }
     }
 
-    while let Some((event, range)) = parser.next() {
+    while let Some(event) = parser.next() {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 push_block_gap(&mut lines);
@@ -398,21 +398,16 @@ pub fn build_with_options(
 
             Event::Start(Tag::CodeBlock(kind)) => {
                 push_block_gap(&mut lines);
-                let (opening, lang) = match kind {
-                    pulldown_cmark::CodeBlockKind::Fenced(info) => (
-                        md[range.clone()].lines().next(),
-                        (!info.is_empty()).then(|| info.into_string()),
-                    ),
-                    pulldown_cmark::CodeBlockKind::Indented => (None, None),
+                let lang = match kind {
+                    pulldown_cmark::CodeBlockKind::Fenced(info) if !info.is_empty() => {
+                        Some(info.into_string())
+                    }
+                    _ => None,
                 };
                 let mut source = String::new();
-                let mut body_end = range.start + opening.map_or(0, str::len);
-                for (event, span) in parser.by_ref() {
+                for event in parser.by_ref() {
                     match event {
-                        Event::Text(text) => {
-                            source.push_str(&text);
-                            body_end = span.end;
-                        }
+                        Event::Text(text) => source.push_str(&text),
                         Event::End(TagEnd::CodeBlock) => break,
                         _ => {}
                     }
@@ -424,6 +419,7 @@ pub fn build_with_options(
                         images.push(DocumentImage {
                             id,
                             png: diagram.png,
+                            px_width: diagram.width,
                             px_height: diagram.height,
                         });
                         lines.push(Line {
@@ -438,27 +434,8 @@ pub fn build_with_options(
                         continue;
                     }
                 }
-                if let Some(opening) = opening {
-                    let mut label = String::with_capacity(opening.len());
-                    for ch in opening.chars() {
-                        if ch.is_control() {
-                            label.extend(ch.escape_debug());
-                        } else {
-                            label.push(ch);
-                        }
-                    }
-                    push_code_lines(&mut lines, &label, &lang, None);
-                }
                 let highlighter = language.and_then(|token| code_highlighter(token, theme));
                 push_code_lines(&mut lines, &source, &lang, highlighter);
-                if opening.is_some() {
-                    // Only the source after the last code token can contain a closing
-                    // fence. A nested block may have quote markers before it.
-                    let tail = &md[body_end..range.end];
-                    if let Some(start) = tail.find(['`', '~']) {
-                        push_code_lines(&mut lines, tail[start..].trim_end(), &lang, None);
-                    }
-                }
             }
 
             Event::Rule => {
@@ -691,17 +668,16 @@ pub fn build_with_options(
 
     // Assign heading IDs in document order after the diagrams.
     for (p, result) in pending_headings.into_iter().zip(results) {
-        if let Some((png, _, px_height)) = result {
+        if let Some((png, px_width, px_height)) = result {
             let id = images.len() as u32 + 1;
-            // Conservative upper bound; TUI refines once it knows cell pixel height.
-            let rows = match p.level {
-                1 => 6,
-                2 => 4,
-                _ => 3,
-            };
-            images.push(DocumentImage { id, png, px_height });
+            images.push(DocumentImage {
+                id,
+                png,
+                px_width,
+                px_height,
+            });
             let line = &mut lines[p.line_index];
-            line.spans = vec![Span::HeadingImage { id, rows }];
+            line.spans = vec![Span::HeadingImage { id, px_height }];
             line.kind = LineKind::Heading {
                 level: p.level,
                 id: Some(id),
@@ -1303,23 +1279,14 @@ mod tests {
     }
 
     #[test]
-    fn preserves_source_fences_in_rendered_code() {
+    fn renders_code_block_contents() {
         for (md, expected) in [
-            (
-                "```rust\nlet value = 42;\n```",
-                vec!["```rust", "let value = 42;", "```"],
-            ),
-            (
-                "> ~~~~ lang extra\r\n> ```\r\n> ~~~~~",
-                vec!["~~~~ lang extra", "```", "~~~~~"],
-            ),
-            ("```\n```", vec!["```", "```"]),
-            ("````md\n```", vec!["````md", "```"]),
-            ("```rust", vec!["```rust"]),
-            (
-                "~~~rust 注释\t'例'\u{1b}\u{9b}\n~~~",
-                vec!["~~~rust 注释\\t'例'\\u{1b}\\u{9b}", "~~~"],
-            ),
+            ("```rust\nlet value = 42;\n```", vec!["let value = 42;"]),
+            ("> ~~~~ lang extra\r\n> ```\r\n> ~~~~~", vec!["```"]),
+            ("```\n```", vec![]),
+            ("````md\n```", vec!["```"]),
+            ("```rust", vec![]),
+            ("~~~rust 注释\t'例'\u{1b}\u{9b}\n~~~", vec![]),
             ("    indented", vec!["indented"]),
         ] {
             let doc = build_plain(md);

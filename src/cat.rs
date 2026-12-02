@@ -4,39 +4,126 @@
 use std::io::{self, BufWriter, Write};
 
 use crossterm::tty::IsTty;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 use crate::config::Config;
-use crate::frontmatter::{self, MetadataInfo};
-use crate::layout::{Color, Line, LineKind, RenderedDoc, Span, Style};
-use crate::render::{self, CellPixels, CellSize, DocumentImage};
+use crate::frontmatter;
+use crate::layout::{Color, LineKind, RenderedDoc, Span, Style};
+use crate::render::{self, CellPixels, CellSize};
 use crate::style::{
     display_width, Colors, BOLD_ON, DIM_ON, ITALIC_OFF, ITALIC_ON, RESET, STRIKETHROUGH_OFF,
     STRIKETHROUGH_ON, UNDERLINE_OFF, UNDERLINE_ON,
 };
 
+const LEFT_MARGIN: &[u8] = b"  ";
+
+struct CatOutput<W> {
+    inner: W,
+    margin: &'static [u8],
+    wrap_width: Option<usize>,
+}
+
+impl<W: Write> CatOutput<W> {
+    fn line(&mut self, text: &str) -> io::Result<()> {
+        for line in text.split('\n') {
+            if !line.is_empty() {
+                self.inner.write_all(self.margin)?;
+                if let Some(width) = self.wrap_width {
+                    self.terminal_line(line, width)?;
+                } else {
+                    self.inner.write_all(line.as_bytes())?;
+                }
+            }
+            self.inner.write_all(b"\n")?;
+        }
+        Ok(())
+    }
+
+    fn terminal_line(&mut self, mut line: &str, width: usize) -> io::Result<()> {
+        let mut used = 0;
+        while !line.is_empty() {
+            let (part, rest) = crate::style::next_ansi_part(line);
+            line = rest;
+            if part.starts_with('\x1b') {
+                self.inner.write_all(part.as_bytes())?;
+                continue;
+            }
+            for glyph in part.graphemes(true) {
+                if glyph == "\t" {
+                    let spaces = 8 - (self.margin.len() + used) % 8;
+                    for _ in 0..spaces {
+                        self.write_cell(b" ", 1, width, &mut used)?;
+                    }
+                } else {
+                    self.write_cell(glyph.as_bytes(), glyph.width(), width, &mut used)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn write_cell(
+        &mut self,
+        bytes: &[u8],
+        cells: usize,
+        width: usize,
+        used: &mut usize,
+    ) -> io::Result<()> {
+        if *used > 0 && cells > 0 && *used + cells > width {
+            self.inner.write_all(b"\n")?;
+            self.inner.write_all(self.margin)?;
+            *used = 0;
+        }
+        self.inner.write_all(bytes)?;
+        *used += cells;
+        Ok(())
+    }
+}
+
 pub fn print(doc: &RenderedDoc, screen: CellSize, colors: &Colors, config: &Config) {
     let stdout = std::io::stdout();
-    let image_area = stdout.is_tty().then_some(screen);
-    let mut out = BufWriter::new(stdout.lock());
+    let is_tty = stdout.is_tty();
+    let indent = (LEFT_MARGIN.len() as u16).min(screen.cols.saturating_sub(1));
+    let screen = CellSize {
+        cols: screen.cols - indent,
+        ..screen
+    };
 
-    let _ = write_ansi(
+    let mut out = CatOutput {
+        inner: BufWriter::new(stdout.lock()),
+        margin: &LEFT_MARGIN[..usize::from(indent)],
+        wrap_width: is_tty.then_some(usize::from(screen.cols)),
+    };
+
+    let _ = write_document(
         &mut out,
         doc,
         usize::from(screen.cols),
         colors,
         config,
-        image_area,
+        is_tty.then_some(screen),
     );
-    let _ = out.flush();
+    let _ = out.inner.flush();
 }
 
-/// Write a rendered document as ANSI text.
-///
-/// The caller chooses whether Kitty images may be emitted, which lets
-/// editor integrations force a deterministic text-only stream independent of
-/// whether their stdout happens to be attached to a terminal.
 pub fn write_ansi<W: Write>(
-    out: &mut W,
+    writer: W,
+    doc: &RenderedDoc,
+    term_width: usize,
+    colors: &Colors,
+    config: &Config,
+) -> io::Result<()> {
+    let mut out = CatOutput {
+        inner: writer,
+        margin: b"",
+        wrap_width: None,
+    };
+    write_document(&mut out, doc, term_width, colors, config, None)
+}
+
+fn write_document<W: Write>(
+    out: &mut CatOutput<W>,
     doc: &RenderedDoc,
     term_width: usize,
     colors: &Colors,
@@ -45,76 +132,54 @@ pub fn write_ansi<W: Write>(
 ) -> io::Result<()> {
     if config.metadata.unwrap_or(true) {
         if let Some(meta) = &doc.metadata {
-            write_metadata_oneline(out, meta, term_width)?;
-            writeln!(out)?;
+            let summary = frontmatter::folded_summary(meta, term_width);
+            out.line(&format!("{DIM_ON}{summary}{RESET}"))?;
+            out.line("")?;
         }
     }
 
-    let mut i = 0;
-    while i < doc.lines.len() {
-        let line = &doc.lines[i];
-        // Group consecutive code-block lines so the colored background pads to
-        // a uniform width (matches the legacy renderer, which buffered the
-        // entire fenced block before emitting it).
-        if matches!(line.kind, LineKind::CodeBlock { .. }) {
-            let mut end = i;
-            while end < doc.lines.len() && matches!(doc.lines[end].kind, LineKind::CodeBlock { .. })
-            {
-                end += 1;
-            }
-            emit_code_block(out, &doc.lines[i..end], colors)?;
-            i = end;
-            continue;
-        }
-
-        let heading_text = doc
-            .headings
-            .iter()
-            .find(|heading| heading.line_index == i)
-            .map(|heading| heading.text.as_str());
-        write_line(
-            out,
-            line,
-            &doc.images,
-            heading_text,
-            image_area,
-            term_width,
-            colors,
-        )?;
-        i += 1;
+    for line_index in 0..doc.lines.len() {
+        write_line(out, doc, line_index, term_width, image_area, colors)?;
     }
     Ok(())
 }
 
 fn write_line<W: Write>(
-    out: &mut W,
-    line: &Line,
-    images: &[DocumentImage],
-    heading_text: Option<&str>,
-    image_area: Option<CellSize>,
+    out: &mut CatOutput<W>,
+    doc: &RenderedDoc,
+    line_index: usize,
     term_width: usize,
+    image_area: Option<CellSize>,
     colors: &Colors,
 ) -> io::Result<()> {
+    let line = &doc.lines[line_index];
     match &line.kind {
         LineKind::Blank => {
-            writeln!(out)?;
+            out.line("")?;
         }
         LineKind::HorizontalRule => {
-            let width = term_width.min(62).saturating_sub(2);
-            writeln!(out, "{DIM_ON}{}{RESET}", "\u{2500}".repeat(width))?;
+            let width = term_width.min(62).saturating_sub(2).max(1);
+            out.line(&format!("{DIM_ON}{}{RESET}", "\u{2500}".repeat(width)))?;
         }
         LineKind::Heading { id, .. } => {
-            if image_area.is_some() {
+            if let Some(screen) = image_area {
                 if let Some(image_id) = id {
-                    if let Some(img) = images.iter().find(|i| i.id == *image_id) {
-                        return writeln!(out, "{}", render::kitty_display(&img.png, None));
+                    if let Some(img) = doc.images.iter().find(|i| i.id == *image_id) {
+                        let pixels = CellPixels::query().unwrap_or_default();
+                        let scale = (img.px_width > pixels.width * u32::from(screen.cols))
+                            .then_some(render::ImageScale::Columns(screen.cols));
+                        out.line(&render::kitty_display(&img.png, scale))?;
+                        return Ok(());
                     }
                 }
             }
-            let text = heading_text
-                .map(str::to_owned)
+            let text = doc
+                .headings
+                .iter()
+                .find(|heading| heading.line_index == line_index)
+                .map(|heading| heading.text.clone())
                 .unwrap_or_else(|| render_spans_plain(&line.spans));
-            writeln!(out, "{BOLD_ON}{text}{RESET}")?;
+            out.line(&format!("{BOLD_ON}{text}{RESET}"))?;
         }
         LineKind::Mermaid {
             id, width, height, ..
@@ -122,7 +187,7 @@ fn write_line<W: Write>(
             let Some(screen) = image_area else {
                 return Ok(());
             };
-            if let Some(img) = images.iter().find(|img| img.id == *id) {
+            if let Some(img) = doc.images.iter().find(|img| img.id == *id) {
                 let area = CellSize {
                     cols: screen.cols,
                     rows: screen.rows.saturating_sub(1),
@@ -130,7 +195,7 @@ fn write_line<W: Write>(
                 let fit = CellPixels::query()
                     .unwrap_or_default()
                     .fit(*width, *height, area);
-                writeln!(out, "{}", render::kitty_display(&img.png, fit.scale))?;
+                out.line(&render::kitty_display(&img.png, fit.scale))?;
             }
         }
         LineKind::BlockQuote { depth } => {
@@ -146,62 +211,23 @@ fn write_line<W: Write>(
             wrap_and_write(out, &body, term_width)?;
         }
         LineKind::CodeBlock { .. } => {
-            emit_code_block(out, std::slice::from_ref(line), colors)?;
+            let text = render_spans_ansi(&line.spans, colors);
+            if !text.is_empty() {
+                out.line(&format!("{}{text}{RESET}", colors.code_fg))?;
+            } else {
+                out.line("")?;
+            }
         }
         LineKind::Table => {
             let rendered = render_spans_ansi(&line.spans, colors);
-            writeln!(out, "{rendered}")?;
+            out.line(&rendered)?;
         }
-    }
-    Ok(())
-}
-
-/// Render the folded one-line metadata summary used by both cat and the TUI's
-/// collapsed state: `[metadata · k=v, k=v, …]`, dimmed, truncated to fit
-/// while preserving the closing `]`.
-pub fn write_metadata_oneline<W: Write>(
-    out: &mut W,
-    meta: &MetadataInfo,
-    term_width: usize,
-) -> io::Result<()> {
-    let text = frontmatter::folded_summary(meta, term_width);
-    writeln!(out, "{DIM_ON}{text}{RESET}")
-}
-
-/// Emit a consecutive run of `LineKind::CodeBlock` lines, padding each to the
-/// longest line in the group so the background renders as a clean rectangle.
-fn emit_code_block<W: Write>(out: &mut W, group: &[Line], colors: &Colors) -> io::Result<()> {
-    let texts: Vec<String> = group
-        .iter()
-        .map(|line| {
-            let mut text = String::new();
-            for span in &line.spans {
-                if let Span::Text { content, style } = span {
-                    if let Some(fg) = style.fg {
-                        text.push_str(&color_fg(fg));
-                    }
-                    text.push_str(content);
-                }
-            }
-            text
-        })
-        .collect();
-    let max_w = texts.iter().map(|t| display_width(t)).max().unwrap_or(0);
-    for text in &texts {
-        let pad = max_w.saturating_sub(display_width(text));
-        writeln!(
-            out,
-            "{}{} {text}{} {RESET}",
-            colors.code_bg,
-            colors.code_fg,
-            " ".repeat(pad)
-        )?;
     }
     Ok(())
 }
 
 fn write_paragraph<W: Write>(
-    out: &mut W,
+    out: &mut CatOutput<W>,
     spans: &[Span],
     quote_depth: usize,
     term_width: usize,
@@ -220,21 +246,25 @@ fn write_paragraph<W: Write>(
     let max_text_width = term_width.saturating_sub(quote_depth * 3);
 
     if max_text_width == 0 || display_width(&body) <= max_text_width {
-        writeln!(out, "{prefix}{body}{suffix}")?;
+        out.line(&format!("{prefix}{body}{suffix}"))?;
     } else {
         for wrapped in wrap_text(&body, max_text_width) {
-            writeln!(out, "{prefix}{wrapped}{suffix}")?;
+            out.line(&format!("{prefix}{wrapped}{suffix}"))?;
         }
     }
     Ok(())
 }
 
-fn wrap_and_write<W: Write>(out: &mut W, text: &str, term_width: usize) -> io::Result<()> {
+fn wrap_and_write<W: Write>(
+    out: &mut CatOutput<W>,
+    text: &str,
+    term_width: usize,
+) -> io::Result<()> {
     if display_width(text) <= term_width {
-        return writeln!(out, "{text}");
+        return out.line(text);
     }
     for wrapped in wrap_text(text, term_width) {
-        writeln!(out, "{wrapped}")?;
+        out.line(&wrapped)?;
     }
     Ok(())
 }
@@ -364,6 +394,32 @@ mod tests {
     use super::*;
     use crate::style::{display_width, strip_ansi, BOLD_ON, RESET};
 
+    #[test]
+    fn terminal_continuations_preserve_margin_styles_and_graphemes() {
+        let mut out = CatOutput {
+            inner: Vec::new(),
+            margin: b"  ",
+            wrap_width: Some(4),
+        };
+        let text = format!("{BOLD_ON}abc好e\u{301}👩‍💻{RESET}");
+        out.line(&text).unwrap();
+        assert_eq!(
+            String::from_utf8(out.inner).unwrap(),
+            format!("  {BOLD_ON}abc\n  好e\u{301}\n  👩‍💻{RESET}\n")
+        );
+
+        let mut pipe = CatOutput {
+            inner: Vec::new(),
+            margin: b"  ",
+            wrap_width: None,
+        };
+        pipe.line(&text).unwrap();
+        assert_eq!(
+            String::from_utf8(pipe.inner).unwrap(),
+            format!("  {text}\n")
+        );
+    }
+
     // ── wrap_text tests (migrated from markdown.rs) ──────────────────────────
 
     #[test]
@@ -397,7 +453,11 @@ mod tests {
         use crate::theme::Theme;
 
         let colors = Colors::for_theme(Theme::Dark);
-        let mut out: Vec<u8> = Vec::new();
+        let mut out = CatOutput {
+            inner: Vec::new(),
+            margin: b"",
+            wrap_width: None,
+        };
 
         let spans = vec![Span::Text {
             content: "alpha beta gamma".into(),
@@ -408,7 +468,7 @@ mod tests {
         // 8 - 3 = 5. Each word ("alpha"/"beta"/"gamma") is on its own line.
         write_paragraph(&mut out, &spans, 1, 8, &colors).unwrap();
 
-        let got = String::from_utf8(out).unwrap();
+        let got = String::from_utf8(out.inner).unwrap();
         let prefix = format!("{}\u{2502}  {}", colors.quote_bar, colors.quote_text);
         // Each wrapped word should appear on its own prefixed line.
         assert!(got.contains(&format!("{prefix}alpha{RESET}")));

@@ -133,7 +133,19 @@ pub fn truncate_keep_suffix(s: &str, max_cols: usize, suffix: &str) -> String {
     if s.width() <= max_cols {
         return s.to_string();
     }
-    let budget = max_cols.saturating_sub("…".width() + suffix.width());
+    if max_cols <= suffix.width() {
+        let mut width = 0;
+        let tail = suffix
+            .char_indices()
+            .rev()
+            .take_while(|(_, ch)| {
+                width += ch.width().unwrap_or(0);
+                width <= max_cols
+            })
+            .last();
+        return tail.map_or_else(String::new, |(i, _)| suffix[i..].to_owned());
+    }
+    let budget = max_cols - "…".width() - suffix.width();
     let mut acc = String::new();
     let mut width = 0;
     for ch in s.chars() {
@@ -269,6 +281,14 @@ mod tests {
         let out = folded_summary(&info, 20);
         assert_eq!(out.width(), 20);
         assert!(out.ends_with("…]"), "closing bracket must survive: {out}");
+    }
+
+    #[test]
+    fn folded_summary_fits_narrow_columns() {
+        let meta = parse("a: 1", MetadataKind::Yaml);
+        assert_eq!(folded_summary(&meta, 0), "");
+        assert_eq!(folded_summary(&meta, 1), "]");
+        assert_eq!(folded_summary(&meta, 2), "…]");
     }
 
     #[test]
