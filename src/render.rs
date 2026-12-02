@@ -331,7 +331,7 @@ pub fn render_heading(
     }
 
     let st = style::heading_style(level, theme);
-    let fonts = font::get_fonts(level, config)?;
+    let fonts = font::get_fonts(config)?;
     let scale = PxScale {
         x: st.size,
         y: st.size,
