@@ -131,40 +131,29 @@ impl Colors {
 
 // ─── ANSI Utilities ─────────────────────────────────────────────────────────
 
+/// Take a run of text or one complete ANSI escape, leaving its bytes intact.
+pub fn next_ansi_part(s: &str) -> (&str, &str) {
+    let end = if let Some(csi) = s.strip_prefix("\x1b[") {
+        csi.find(|c: char| ('@'..='~').contains(&c)).map(|i| i + 3)
+    } else if s.starts_with("\x1b_") || s.starts_with("\x1b]") {
+        s.find("\x1b\\").map(|i| i + 2)
+    } else if let Some(rest) = s.strip_prefix('\x1b') {
+        Some(1 + rest.chars().next().map_or(0, char::len_utf8))
+    } else {
+        s.find('\x1b')
+    };
+    s.split_at(end.unwrap_or(s.len()))
+}
+
 /// Strip ANSI escape sequences from a string.
-pub fn strip_ansi(s: &str) -> String {
+pub fn strip_ansi(mut s: &str) -> String {
     let mut result = String::with_capacity(s.len());
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            match chars.peek() {
-                Some('[') => {
-                    // CSI sequence: \x1b[ ... <letter>
-                    chars.next();
-                    for nc in chars.by_ref() {
-                        if nc.is_ascii_alphabetic() {
-                            break;
-                        }
-                    }
-                }
-                Some('_') | Some(']') => {
-                    // APC / OSC: consume until ST (\x1b\\)
-                    chars.next();
-                    while let Some(nc) = chars.next() {
-                        if nc == '\x1b' && chars.peek() == Some(&'\\') {
-                            chars.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {
-                    // Unknown escape — skip next char
-                    chars.next();
-                }
-            }
-        } else {
-            result.push(c);
+    while !s.is_empty() {
+        let (part, rest) = next_ansi_part(s);
+        if !part.starts_with('\x1b') {
+            result.push_str(part);
         }
+        s = rest;
     }
     result
 }

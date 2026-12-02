@@ -391,6 +391,7 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
                         images.push(DocumentImage {
                             id,
                             png: diagram.png,
+                            px_width: diagram.width,
                             px_height: diagram.height,
                         });
                         lines.push(Line {
@@ -639,7 +640,7 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
 
     // Assign heading IDs in document order after the diagrams.
     for (p, result) in pending_headings.into_iter().zip(results) {
-        if let Some((png, _, px_height)) = result {
+        if let Some((png, px_width, px_height)) = result {
             let id = images.len() as u32 + 1;
             // Conservative upper bound; TUI refines once it knows cell pixel height.
             let rows = match p.level {
@@ -647,7 +648,12 @@ pub fn build(md: &str, config: &Config, theme: Theme, render_mermaid: bool) -> R
                 2 => 4,
                 _ => 3,
             };
-            images.push(DocumentImage { id, png, px_height });
+            images.push(DocumentImage {
+                id,
+                png,
+                px_width,
+                px_height,
+            });
             let line = &mut lines[p.line_index];
             line.spans = vec![Span::HeadingImage { id, rows }];
             line.kind = LineKind::Heading {

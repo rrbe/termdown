@@ -1916,11 +1916,13 @@ mod renumber_tests {
                 crate::render::DocumentImage {
                     id: 1,
                     png: vec![],
+                    px_width: 1,
                     px_height: 1,
                 },
                 crate::render::DocumentImage {
                     id: 2,
                     png: vec![],
+                    px_width: 1,
                     px_height: 1,
                 },
             ],
@@ -2012,6 +2014,7 @@ mod renumber_tests {
             images: vec![crate::render::DocumentImage {
                 id: 1,
                 png: vec![],
+                px_width: 800,
                 px_height: 640,
             }],
             metadata: None,
