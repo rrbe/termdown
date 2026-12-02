@@ -517,13 +517,15 @@ pub fn delete_all_for_client<W: Write>(w: &mut W) -> std::io::Result<()> {
 
 // ─── Shared Image Record ────────────────────────────────────────────────────
 
-/// PNG data for a document image.
+/// PNG data and pixel dimensions for a document image.
 /// Stored by id in `RenderedDoc` and transmitted to the terminal
 /// once per TUI session (or emitted directly when cat mode writes to a TTY).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocumentImage {
     pub id: u32,
     pub png: Vec<u8>,
+    pub px_width: u32,
+    pub px_height: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

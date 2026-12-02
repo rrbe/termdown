@@ -61,10 +61,6 @@ fn main() {
     let watch_flag = args.iter().any(|a| a == "--watch" || a == "-w");
 
     let graphics_supported = supports_kitty_graphics();
-    if !graphics_supported {
-        eprintln!("termdown: warning: terminal may not support Kitty graphics protocol");
-        eprintln!("termdown: headings require Ghostty, Kitty, WezTerm, or iTerm2");
-    }
 
     let mut config = config::load();
     if no_bell_flag {
