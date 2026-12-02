@@ -17,7 +17,8 @@ use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::text::{Line as RLine, Span as RSpan};
 use ratatui::widgets::Paragraph;
 use ratatui::Terminal;
-use tui_textarea::TextArea;
+use tui_textarea::{CursorMove, TextArea};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::config::Config;
 use crate::layout;
@@ -711,13 +712,11 @@ fn handle_normal_key(app: &mut App, ev: &Event) -> io::Result<()> {
             input::Action::JumpEnd => app.active_mut().viewport.set_top(usize::MAX),
             input::Action::NextHeading => {
                 let active = app.active_mut();
-                let top = active.viewport.top;
-                active.viewport.jump_to_next_heading(&active.doc, top);
+                active.viewport.jump_to_next_heading(&active.doc);
             }
             input::Action::PrevHeading => {
                 let active = app.active_mut();
-                let top = active.viewport.top;
-                active.viewport.jump_to_prev_heading(&active.doc, top);
+                active.viewport.jump_to_prev_heading(&active.doc);
             }
             input::Action::SearchBegin { reverse } => {
                 app.mode = Mode::Search {
@@ -738,7 +737,6 @@ fn handle_normal_key(app: &mut App, ev: &Event) -> io::Result<()> {
                 let active = app.active_mut();
                 if active.doc.metadata.is_some() {
                     active.metadata_expanded = !active.metadata_expanded;
-                    active.viewport.invalidate_wrap();
                     app.needs_full_redraw = true;
                 }
             }
@@ -823,10 +821,39 @@ fn handle_search_key(app: &mut App, ev: Event) -> io::Result<()> {
             apply_search_jump(app, reverse);
         }
         _ => {
-            input.input(key);
+            let before = input.cursor();
+            let edited = input.input(key);
+            let cursor = search_cursor_byte(input);
+            let query = input.lines().join("");
+            if cursor == query.len() {
+                return Ok(());
+            }
+            // TextArea moves by code point. Finish the move if it landed inside a grapheme.
+            if let Some((start, grapheme)) = query
+                .grapheme_indices(true)
+                .find(|(start, g)| start + g.len() > cursor)
+                .filter(|(start, _)| *start < cursor)
+            {
+                let (target, movement) = if !edited && input.cursor() < before {
+                    (start, CursorMove::Back)
+                } else {
+                    (start + grapheme.len(), CursorMove::Forward)
+                };
+                while search_cursor_byte(input) != target {
+                    input.move_cursor(movement);
+                }
+            }
         }
     }
     Ok(())
+}
+
+fn search_cursor_byte(input: &TextArea<'_>) -> usize {
+    let (row, col) = input.cursor();
+    let line = &input.lines()[row];
+    let byte = line.char_indices().nth(col).map_or(line.len(), |(i, _)| i);
+    let preceding: usize = input.lines()[..row].iter().map(String::len).sum();
+    preceding + byte
 }
 
 fn handle_link_select_key(app: &mut App, ev: Event) -> io::Result<()> {
@@ -1299,30 +1326,12 @@ fn draw(
                 ratatui::widgets::ListItem::new(format!("{indent}{}", h.text))
             })
             .collect();
-        // Highlight the heading the viewport is currently inside: the last
-        // heading whose logical line is at or above the top visible line.
-        // `render_stateful_widget` auto-scrolls the sidebar so the selected
-        // entry stays visible in long docs.
+        let position = active.viewport.heading_position().unwrap_or(0);
         let selected = active
-            .viewport
-            .visible()
-            .first()
-            // Metadata rows carry a sentinel `logical_index`; treat them as the
-            // document top (logical 0) so the ToC doesn't select the last heading.
-            .map(|vl| {
-                if vl.logical_index == viewport::NO_LOGICAL {
-                    0
-                } else {
-                    vl.logical_index
-                }
-            })
-            .and_then(|top| {
-                active
-                    .doc
-                    .headings
-                    .iter()
-                    .rposition(|h| h.line_index <= top)
-            });
+            .doc
+            .headings
+            .iter()
+            .rposition(|h| h.line_index <= position);
         let toc = ratatui::widgets::List::new(toc_items)
             .block(
                 ratatui::widgets::Block::default()
@@ -1526,13 +1535,7 @@ fn render_status_bar(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, ap
         }
     };
     let search_input = match &app.mode {
-        Mode::Search { input, .. } => {
-            let (row, col) = input.cursor();
-            let line = &input.lines()[row];
-            let byte = line.char_indices().nth(col).map_or(line.len(), |(i, _)| i);
-            let preceding: usize = input.lines()[..row].iter().map(String::len).sum();
-            Some((input.lines().join(""), preceding + byte))
-        }
+        Mode::Search { input, .. } => Some((input.lines().join(""), search_cursor_byte(input))),
         _ => None,
     };
     let left_w = left_text.width()
@@ -1584,7 +1587,6 @@ fn render_status_bar(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, ap
 
     frame.render_widget(Paragraph::new(line).style(style), area);
     if let Some((text, cursor)) = search_input {
-        use unicode_segmentation::UnicodeSegmentation;
         let width = left_budget.saturating_sub(1 + usize::from(right_w > 0));
         if width > 0 && area.height > 0 {
             let mut start = cursor;
@@ -1711,6 +1713,11 @@ fn desired_image_placements(
             continue;
         }
         let (scale, crop) = fit.visible_slice(height, first.image_row, visible_rows);
+        let scale = if crop.is_some() && active.viewport.cell_pixels.is_none() {
+            Some(crate::render::ImageScale::Rows(visible_rows))
+        } else {
+            scale
+        };
         out.insert(
             id,
             kitty::Placement {
@@ -1895,6 +1902,35 @@ mod renumber_tests {
             images: vec![crate::render::DocumentImage { id: 1, png: vec![] }],
             metadata: None,
         }
+    }
+
+    #[test]
+    fn cropped_diagram_uses_the_available_row_when_cell_pixels_are_unknown() {
+        let mut doc = diagram_doc();
+        let blank = Line {
+            spans: vec![],
+            kind: LineKind::Blank,
+        };
+        doc.lines.splice(0..0, std::iter::repeat_n(blank, 39));
+        let mut app = App::new_with_initial_doc(
+            "diagram.md".into(),
+            doc,
+            40,
+            100,
+            Config::default(),
+            Theme::Dark,
+        );
+        // The 800 x 640 diagram fits at the default 8 x 16 cell size.
+        // Leave only the last body row available for its first slice.
+        let active = app.active_mut();
+        active.viewport.ensure_wrap(&active.doc, false, false);
+        let placement = desired_image_placements(&app, 0, None)[&1];
+        assert_eq!(placement.row, 39);
+        assert_eq!(
+            placement.crop,
+            Some(crate::render::SourceRows { y: 0, height: 16 })
+        );
+        assert_eq!(placement.scale, Some(crate::render::ImageScale::Rows(1)));
     }
 
     #[test]

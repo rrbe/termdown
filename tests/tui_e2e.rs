@@ -126,6 +126,23 @@ fn heading_jump_and_forward_scroll_agree_on_the_last_page() {
 }
 
 #[test]
+fn contents_tracks_heading_jumps_within_the_last_page() {
+    let body: String = (0..16).map(|n| format!("row-{n:02}\n\n")).collect();
+    let mut term = Terminal::open(&(body + "#### First\n\n#### Second"), size(8, 64, 16));
+    for (key, heading) in [("]]t", "Second"), ("\x1b[B[", "First"), ("]", "Second")] {
+        term.send(key.as_bytes());
+        term.wait(heading, |t| {
+            (0..7).any(|r| {
+                t.row(r)
+                    .split_once('│')
+                    .is_some_and(|(entry, _)| entry.trim() == heading)
+                    && t.parser.screen().cell(r, 6).unwrap().inverse()
+            }) && t.row(6).ends_with("Second")
+        });
+    }
+}
+
+#[test]
 fn opening_contents_keeps_the_paragraph_at_the_top() {
     let body: String = (0..20)
         .map(|n| format!("P{n:02}-{}\n\n", "x".repeat(48)))
@@ -181,6 +198,25 @@ fn search_caret_tracks_the_insertion_point() {
     term.resize(size(8, 5, 16));
     term.wait("caret and insertion text fit a narrow prompt", |t| {
         t.row(7).starts_with("/X中c") && t.parser.screen().cursor_position() == (7, 4)
+    });
+}
+
+#[test]
+fn search_moves_and_inserts_around_a_whole_emoji() {
+    let body: String = (0..16).map(|n| format!("row-{n:02}\n\n")).collect();
+    let mut term = Terminal::open(&(body + "target !👩‍💻-X"), size(8, 64, 16));
+    term.send("/👩‍💻X".as_bytes());
+    term.send(b"\x1b[D\x1b[D");
+    term.wait("caret before emoji", |t| {
+        t.row(7).contains('X') && t.parser.screen().cursor_position() == (7, 1)
+    });
+    term.send(b"!\x1b[C");
+    term.wait("caret after emoji", |t| {
+        t.row(7).starts_with("/!") && t.parser.screen().cursor_position() == (7, 4)
+    });
+    term.send(b"-\r");
+    term.wait("edited query finds the target", |t| {
+        t.row(6).starts_with("target ")
     });
 }
 

@@ -44,6 +44,7 @@ pub struct Viewport {
     pub width: u16,
     pub cell_pixels: Option<CellPixels>,
     anchor: Option<VisualLine>,
+    selected_heading: Option<usize>,
     visual_lines: Vec<VisualLine>,
     cached_area: Option<(CellSize, Option<CellPixels>)>,
     cache_metadata_expanded: bool,
@@ -58,6 +59,7 @@ impl Viewport {
             width,
             cell_pixels: None,
             anchor: None,
+            selected_heading: None,
             visual_lines: Vec::new(),
             cached_area: None,
             cache_metadata_expanded: false,
@@ -144,11 +146,15 @@ impl Viewport {
                 .unwrap_or(self.top),
             None => 0,
         };
-        self.top = top.min(self.max_top());
+        let target = self
+            .selected_heading
+            .and_then(|line| self.visual_line_for_logical(line));
+        self.top = target.unwrap_or(top).min(self.max_top());
     }
 
     pub fn invalidate_wrap(&mut self) {
         self.cached_area = None;
+        self.selected_heading = None;
     }
 
     fn max_top(&self) -> usize {
@@ -158,10 +164,17 @@ impl Viewport {
     pub fn set_top(&mut self, top: usize) {
         self.top = top.min(self.max_top());
         self.anchor = self.visual_lines.get(self.top).cloned();
+        self.selected_heading = None;
     }
 
     pub fn scroll_by(&mut self, delta: i32) {
-        self.set_top(self.top.saturating_add_signed(delta as isize));
+        let top = self
+            .top
+            .saturating_add_signed(delta as isize)
+            .min(self.max_top());
+        if top != self.top {
+            self.set_top(top);
+        }
     }
 
     /// Keep a diagram fully visible on at least one page as we scroll past it.
@@ -234,42 +247,37 @@ impl Viewport {
             .filter(|&l| l != NO_LOGICAL)
     }
 
-    /// Move the viewport to the next heading line after `after_visual`.
-    /// No-op if no heading exists further in the document.
-    pub fn jump_to_next_heading(&mut self, doc: &RenderedDoc, after_visual: usize) {
-        let start_logical = self
-            .visual_lines
-            .get(after_visual)
-            .map(|vl| vl.logical_index);
-        // On a metadata/sentinel row we're above the body, so the first heading
-        // is "next"; otherwise the first heading strictly after the current line.
-        let target = match start_logical {
-            Some(l) if l != NO_LOGICAL => doc.headings.iter().find(|h| h.line_index > l),
-            _ => doc.headings.first(),
-        };
-        if let Some(h) = target {
-            if let Some(vi) = self.visual_line_for_logical(h.line_index) {
-                self.set_top(vi);
-            }
+    pub fn heading_position(&self) -> Option<usize> {
+        self.selected_heading.or_else(|| self.top_logical())
+    }
+
+    fn jump_to_heading(&mut self, line: usize) {
+        if let Some(row) = self.visual_line_for_logical(line) {
+            self.set_top(row);
+            self.selected_heading = Some(line);
         }
     }
 
-    /// Move the viewport to the heading line before `before_visual`.
-    /// No-op if no heading exists earlier.
-    pub fn jump_to_prev_heading(&mut self, doc: &RenderedDoc, before_visual: usize) {
-        let start_logical = self
-            .visual_lines
-            .get(before_visual)
-            .map(|vl| vl.logical_index);
-        // A metadata/sentinel row sits above every heading, so nothing precedes it.
-        let target = match start_logical {
-            Some(l) if l != NO_LOGICAL => doc.headings.iter().rev().find(|h| h.line_index < l),
-            _ => None,
-        };
-        if let Some(h) = target {
-            if let Some(vi) = self.visual_line_for_logical(h.line_index) {
-                self.set_top(vi);
-            }
+    pub fn jump_to_next_heading(&mut self, doc: &RenderedDoc) {
+        let current = self.heading_position();
+        if let Some(h) = doc
+            .headings
+            .iter()
+            .find(|h| current.is_none_or(|line| h.line_index > line))
+        {
+            self.jump_to_heading(h.line_index);
+        }
+    }
+
+    pub fn jump_to_prev_heading(&mut self, doc: &RenderedDoc) {
+        let current = self.heading_position();
+        if let Some(h) = doc
+            .headings
+            .iter()
+            .rev()
+            .find(|h| current.is_some_and(|line| h.line_index < line))
+        {
+            self.jump_to_heading(h.line_index);
         }
     }
 }
@@ -543,13 +551,13 @@ mod tests {
         let mut vp = Viewport::new(3, 40);
         vp.ensure_wrap(&doc, false, false);
 
-        vp.jump_to_next_heading(&doc, 0);
+        vp.jump_to_next_heading(&doc);
         assert_eq!(vp.top, 3);
 
-        vp.jump_to_next_heading(&doc, vp.top + 1);
+        vp.jump_to_next_heading(&doc);
         assert_eq!(vp.top, 7);
 
-        vp.jump_to_prev_heading(&doc, 7);
+        vp.jump_to_prev_heading(&doc);
         assert_eq!(vp.top, 3);
     }
 
@@ -606,16 +614,16 @@ mod tests {
 
         // From the metadata top row, "next heading" finds the first heading
         // (logical 0), which sits at visual row 2.
-        vp.jump_to_next_heading(&doc, 0);
+        vp.jump_to_next_heading(&doc);
         assert_eq!(vp.top, 2);
 
         // Heading B is on row 5, within the last full page starting at row 4.
-        vp.jump_to_next_heading(&doc, vp.top);
+        vp.jump_to_next_heading(&doc);
         assert_eq!(vp.top, 4);
 
         // Prev from a metadata/sentinel top row is a no-op (nothing above).
-        vp.top = 0;
-        vp.jump_to_prev_heading(&doc, 0);
+        vp.set_top(0);
+        vp.jump_to_prev_heading(&doc);
         assert_eq!(vp.top, 0);
     }
 
@@ -644,15 +652,15 @@ mod tests {
         };
         let mut vp = Viewport::new(3, 40);
         vp.ensure_wrap(&doc, false, false);
-        vp.top = 3;
+        vp.set_top(2);
 
-        // No heading after visual line 3 — expect top unchanged.
-        vp.jump_to_next_heading(&doc, 3);
-        assert_eq!(vp.top, 3);
+        // No heading after the current heading.
+        vp.jump_to_next_heading(&doc);
+        assert_eq!(vp.top, 2);
 
         // No heading before line 0 — expect top unchanged.
-        vp.top = 0;
-        vp.jump_to_prev_heading(&doc, 0);
+        vp.set_top(0);
+        vp.jump_to_prev_heading(&doc);
         assert_eq!(vp.top, 0);
     }
 
