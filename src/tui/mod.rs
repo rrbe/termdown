@@ -1668,8 +1668,7 @@ fn status_colors(theme: Theme) -> (ratatui::style::Color, ratatui::style::Color)
     match theme {
         // Soft gray on near-black — readable without feeling inverted.
         Theme::Dark => (Color::Indexed(236), Color::Indexed(252)),
-        // Near-black on light gray — same family as style::Colors code_bg
-        // so the status row visually anchors to other light-theme surfaces.
+        // Near-black on light gray.
         Theme::Light => (Color::Indexed(253), Color::Indexed(237)),
     }
 }
@@ -1917,11 +1916,13 @@ mod renumber_tests {
                 crate::render::DocumentImage {
                     id: 1,
                     png: vec![],
+                    px_width: 1,
                     px_height: 1,
                 },
                 crate::render::DocumentImage {
                     id: 2,
                     png: vec![],
+                    px_width: 1,
                     px_height: 1,
                 },
             ],
@@ -2013,6 +2014,7 @@ mod renumber_tests {
             images: vec![crate::render::DocumentImage {
                 id: 1,
                 png: vec![],
+                px_width: 800,
                 px_height: 640,
             }],
             metadata: None,
@@ -2079,6 +2081,28 @@ mod renumber_tests {
             assert_eq!(app.active().viewport.top, top);
             assert_eq!(desired_image_placements(&app).contains_key(&1), has_diagram);
         }
+    }
+}
+
+#[test]
+fn code_block_uses_foreground_colors_on_the_terminal_background() {
+    use ratatui::{backend::TestBackend, style::Color, Terminal};
+
+    for theme in [Theme::Dark, Theme::Light] {
+        let config = Config::default();
+        let doc = layout::build("```rust\nlet n = 42;\n```", &config, theme, false);
+        let mut app = App::new_with_initial_doc("code.md".into(), doc, 3, 20, config, theme);
+        let active = app.active_mut();
+        active.viewport.ensure_wrap(&active.doc, false, false);
+        let mut terminal = Terminal::new(TestBackend::new(20, 4)).unwrap();
+        terminal.draw(|frame| draw(frame, &app)).unwrap();
+
+        let buffer = terminal.backend().buffer();
+        let row: String = (0..20).map(|x| buffer[(x, 0)].symbol()).collect();
+        assert_eq!(row.trim_end(), "let n = 42;");
+        assert!(matches!(buffer[(0, 0)].fg, Color::Rgb(..)));
+        assert_ne!(buffer[(0, 0)].fg, buffer[(8, 0)].fg);
+        assert!((0..20).all(|x| buffer[(x, 0)].bg == Color::Reset));
     }
 }
 
