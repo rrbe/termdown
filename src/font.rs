@@ -1,7 +1,6 @@
-use std::cell::OnceCell;
 use std::collections::HashMap;
 use std::fs;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use ab_glyph::{Font, FontRef, GlyphId};
 use font_kit::family_name::FamilyName;
@@ -63,10 +62,13 @@ fn preferred_cjk_families() -> &'static [&'static str] {
     }
 }
 
+#[cfg(target_os = "macos")]
+const APPLE_COLOR_EMOJI: &str = "Apple Color Emoji";
+
 fn preferred_emoji_families() -> &'static [&'static str] {
     #[cfg(target_os = "macos")]
     {
-        &["Apple Color Emoji", "Apple Symbols", "Symbol"]
+        &[APPLE_COLOR_EMOJI, "Apple Symbols", "Symbol"]
     }
     #[cfg(target_os = "linux")]
     {
@@ -124,7 +126,8 @@ pub fn is_emoji_like(ch: char) -> bool {
 pub struct FontSet {
     pub latin: FontRef<'static>,
     pub cjk: FontRef<'static>,
-    pub emoji: Option<FontRef<'static>>,
+    emoji_family: Option<String>,
+    emoji: OnceLock<Option<FontRef<'static>>>,
 }
 
 pub struct GlyphFont<'a> {
@@ -153,59 +156,50 @@ impl FontSet {
         })
     }
 
-    /// Pick the best available font for a character based on script first,
-    /// then fall back across all configured heading fonts.
-    pub fn for_char(&self, ch: char) -> GlyphFont<'_> {
-        if is_emoji_like(ch) {
-            if let Some(font) = self
-                .emoji
-                .as_ref()
-                .and_then(|font| Self::try_font(font, ch))
-            {
-                return font;
-            }
-        }
-
-        if is_cjk(ch) {
-            if let Some(font) = Self::try_font(&self.cjk, ch) {
-                return font;
-            }
-            if let Some(font) = Self::try_font(&self.latin, ch) {
-                return font;
-            }
-        } else {
-            if let Some(font) = Self::try_font(&self.latin, ch) {
-                return font;
-            }
-            if let Some(font) = Self::try_font(&self.cjk, ch) {
-                return font;
-            }
-        }
-
-        if let Some(font) = self
-            .emoji
+    fn emoji_font(&self) -> Option<&FontRef<'static>> {
+        self.emoji
+            .get_or_init(|| {
+                resolve_optional_font(
+                    new_system_source().as_ref(),
+                    &Properties::default(),
+                    self.emoji_family.as_deref(),
+                    preferred_emoji_families(),
+                )
+            })
             .as_ref()
-            .and_then(|font| Self::try_font(font, ch))
-        {
-            return font;
-        }
+    }
 
-        GlyphFont {
+    /// A custom face contributes to heading height even in text-only titles.
+    pub fn configured_emoji(&self) -> Option<&FontRef<'static>> {
+        self.emoji_family.as_ref()?;
+        self.emoji_font()
+    }
+
+    /// Prefer emoji for symbols and keep it as the last fallback for missing text.
+    pub fn for_char(&self, ch: char) -> GlyphFont<'_> {
+        let (first, second) = if is_cjk(ch) {
+            (&self.cjk, &self.latin)
+        } else {
+            (&self.latin, &self.cjk)
+        };
+        let text = || Self::try_font(first, ch).or_else(|| Self::try_font(second, ch));
+        let emoji = || Self::try_font(self.emoji_font()?, ch);
+        let glyph = if is_emoji_like(ch) {
+            emoji().or_else(text)
+        } else if ch.is_whitespace() {
+            // Spaces have advance width but usually no outline or bitmap.
+            text()
+        } else {
+            text().or_else(emoji)
+        };
+        glyph.unwrap_or_else(|| GlyphFont {
             font: &self.latin,
             glyph_id: self.latin.glyph_id(ch),
-        }
+        })
     }
 }
 
 // ─── Font Loading ───────────────────────────────────────────────────────────
-
-fn weight_for_level(level: u8) -> Weight {
-    match level {
-        1 | 2 => Weight::BLACK,
-        3 => Weight::EXTRA_BOLD,
-        _ => Weight::BOLD,
-    }
-}
 
 static FONT_DATA_CACHE: OnceLock<Mutex<HashMap<String, &'static [u8]>>> = OnceLock::new();
 
@@ -228,51 +222,64 @@ fn load_from_handle(handle: &Handle) -> Option<FontRef<'static>> {
         }
         Handle::Memory { bytes, font_index } => {
             let key = format!("mem:{}:{}", bytes.as_ptr() as usize, font_index);
-            let data = if let Some(existing) = map.get(&key) {
-                *existing
-            } else {
-                let leaked: &'static [u8] = Box::leak(bytes.to_vec().into_boxed_slice());
-                map.insert(key, leaked);
-                leaked
-            };
+            // Keep the original buffer alive for both FontRef and the pointer key.
+            let data = map
+                .entry(key)
+                .or_insert_with(|| Box::leak(Box::new(Arc::clone(bytes))).as_slice());
             FontRef::try_from_slice_and_index(data, *font_index).ok()
         }
     }
 }
 
+// font-kit copies the whole collection while matching faces on macOS. Map the
+// system emoji collection so only pages needed for the chosen glyphs are read.
+#[cfg(target_os = "macos")]
+fn apple_color_emoji() -> Option<FontRef<'static>> {
+    use resvg::usvg::fontdb;
+    use std::sync::LazyLock;
+
+    type FaceData = (Arc<dyn AsRef<[u8]> + Send + Sync>, u32);
+    static FACE: LazyLock<Option<FaceData>> = LazyLock::new(|| {
+        let mut db = fontdb::Database::new();
+        db.load_font_file("/System/Library/Fonts/Apple Color Emoji.ttc")
+            .ok()?;
+        let id = db.query(&fontdb::Query {
+            families: &[fontdb::Family::Name(APPLE_COLOR_EMOJI)],
+            ..Default::default()
+        })?;
+        // SAFETY: This specific font is on the read-only macOS system volume.
+        unsafe { db.make_shared_face_data(id) }
+    });
+    let (bytes, index) = FACE.as_ref()?;
+    FontRef::try_from_slice_and_index(bytes.as_ref().as_ref(), *index).ok()
+}
+
 fn try_load(source: &SystemSource, family: &str, props: &Properties) -> Option<FontRef<'static>> {
+    #[cfg(target_os = "macos")]
+    if family == APPLE_COLOR_EMOJI {
+        if let Some(font) = apple_color_emoji() {
+            return Some(font);
+        }
+    }
     let handle = source
         .select_best_match(&[FamilyName::Title(family.to_string())], props)
         .ok()?;
     load_from_handle(&handle)
 }
 
-/// Try to load a font at the requested weight.
-///
-/// macOS registers bold variants as separate families (e.g. "Avenir Black"),
-/// so requesting "Avenir" with Weight::BLACK may return the regular weight.
-/// We work around this by trying explicit variant family names first.
+/// Try explicit Black and Heavy family names first because macOS can register
+/// them separately from the regular family.
 fn try_font(source: &SystemSource, family: &str, props: &Properties) -> Option<FontRef<'static>> {
-    // For bold weights, try explicit variant family names first
-    let suffixes: &[&str] = if props.weight.0 >= Weight::BLACK.0 {
-        &["Black", "Heavy"]
-    } else if props.weight.0 >= Weight::EXTRA_BOLD.0 {
-        &["ExtraBold", "Heavy", "Bold"]
-    } else if props.weight.0 >= Weight::BOLD.0 {
-        &["Bold", "Demi Bold"]
-    } else {
-        &[]
-    };
-
-    let normal_props = Properties {
-        weight: Weight::NORMAL,
-        ..*props
-    };
-
-    for suffix in suffixes {
-        let variant = format!("{family} {suffix}");
-        if let Some(font) = try_load(source, &variant, &normal_props) {
-            return Some(font);
+    if props.weight == Weight::BLACK {
+        let normal_props = Properties {
+            weight: Weight::NORMAL,
+            ..*props
+        };
+        for suffix in ["Black", "Heavy"] {
+            let variant = format!("{family} {suffix}");
+            if let Some(font) = try_load(source, &variant, &normal_props) {
+                return Some(font);
+            }
         }
     }
 
@@ -323,41 +330,13 @@ fn resolve_optional_font(
     None
 }
 
-/// Per-level cache of resolved font sets. `Config` is loaded once at startup
-/// and is constant for the process lifetime, so a level → FontSet mapping is
-/// safe to memoize. `SystemSource::new()` and the family-resolution walk are
-/// the dominant cost in heading rasterization (~30–40ms each on macOS), and
-/// without this cache they were re-paid for every H1–H3 in the document.
-static FONT_SETS: [OnceLock<Option<FontSet>>; 6] = [
-    OnceLock::new(),
-    OnceLock::new(),
-    OnceLock::new(),
-    OnceLock::new(),
-    OnceLock::new(),
-    OnceLock::new(),
-];
+static HEADING_FONTS: OnceLock<Option<FontSet>> = OnceLock::new();
 
-/// Resolve a Latin + CJK + optional emoji font set for the given heading level.
-/// Cached per-level for the process lifetime — the first call's `config` wins;
-/// subsequent calls with a different `config` return the originally-resolved
-/// fonts. Safe today because `Config` is loaded once at startup, but callers
-/// shouldn't rely on per-call config.
-pub fn get_fonts(level: u8, config: &Config) -> Option<&'static FontSet> {
-    let idx = level.saturating_sub(1).min(5) as usize;
-    FONT_SETS[idx]
-        .get_or_init(|| resolve_font_set(level, config))
+/// Resolve the shared heading fonts once using the startup configuration.
+pub fn get_fonts(config: &Config) -> Option<&'static FontSet> {
+    HEADING_FONTS
+        .get_or_init(|| resolve_font_set(config))
         .as_ref()
-}
-
-// Shared across heading levels within a thread. `SystemSource::new()` walks
-// the OS font registry (CoreText / fontconfig / DirectWrite), ~20-30ms per
-// call, and we'd otherwise pay it once per heading level. Thread-local
-// instead of `static` because on Linux `SystemSource` wraps a raw
-// `*mut FcConfig` pointer and is neither `Send` nor `Sync`. The value is
-// `Option` because on Linux fontconfig may be unavailable at runtime (see
-// `new_system_source`), in which case we render with the bundled font only.
-thread_local! {
-    static SYSTEM_SOURCE: OnceCell<Option<SystemSource>> = const { OnceCell::new() };
 }
 
 /// Build the system font source, returning `None` when it can't be used.
@@ -388,42 +367,40 @@ fn fontconfig_available() -> bool {
     false
 }
 
-fn resolve_font_set(level: u8, config: &Config) -> Option<FontSet> {
-    SYSTEM_SOURCE.with(|cell| {
-        let source = cell.get_or_init(new_system_source).as_ref();
-        let props = Properties {
-            style: Style::Normal,
-            weight: weight_for_level(level),
-            stretch: Stretch::NORMAL,
-        };
-        let emoji_props = Properties {
-            style: Style::Normal,
-            weight: Weight::NORMAL,
-            stretch: Stretch::NORMAL,
-        };
+fn resolve_font_set(config: &Config) -> Option<FontSet> {
+    let source = new_system_source();
+    let props = Properties {
+        style: Style::Normal,
+        weight: Weight::BLACK,
+        stretch: Stretch::NORMAL,
+    };
 
-        let latin = resolve_font(
-            source,
-            &props,
-            config.font.heading.latin.as_deref(),
-            preferred_latin_families(),
-        )?;
+    let latin = resolve_font(
+        source.as_ref(),
+        &props,
+        config.font.heading.latin.as_deref(),
+        preferred_latin_families(),
+    )?;
 
-        let cjk = resolve_font(
-            source,
-            &props,
-            config.font.heading.cjk.as_deref(),
-            preferred_cjk_families(),
-        )?;
+    let cjk = resolve_font(
+        source.as_ref(),
+        &props,
+        config.font.heading.cjk.as_deref(),
+        preferred_cjk_families(),
+    )?;
 
-        let emoji = resolve_optional_font(
-            source,
-            &emoji_props,
-            config.font.heading.emoji.as_deref(),
-            preferred_emoji_families(),
-        );
-
-        Some(FontSet { latin, cjk, emoji })
+    // Naming the platform default explicitly should keep the same lazy path.
+    let emoji_family = config
+        .font
+        .heading
+        .emoji
+        .as_deref()
+        .filter(|name| Some(name) != preferred_emoji_families().first());
+    Some(FontSet {
+        latin,
+        cjk,
+        emoji_family: emoji_family.map(str::to_owned),
+        emoji: OnceLock::new(),
     })
 }
 
@@ -449,9 +426,27 @@ mod tests {
     }
 
     #[test]
+    fn memory_handle_shares_the_font_buffer() {
+        let bytes = Arc::new(FALLBACK_FONT.to_vec());
+        let handle = Handle::from_memory(Arc::clone(&bytes), 0);
+        let font = load_from_handle(&handle).unwrap();
+        assert_eq!(font.font_data().as_ptr(), bytes.as_ptr());
+    }
+
+    #[test]
+    fn plain_heading_with_spaces_keeps_emoji_unloaded() {
+        let fonts = resolve_font_set(&Config::default()).unwrap();
+        assert!(fonts.configured_emoji().is_none());
+        for ch in "Quick Start".chars() {
+            fonts.for_char(ch);
+        }
+        assert!(fonts.emoji.get().is_none());
+    }
+
+    #[test]
     fn emoji_font_prefers_renderable_emoji_glyph() {
         let config = Config::default();
-        let fonts = get_fonts(1, &config).expect("fonts should resolve");
+        let fonts = get_fonts(&config).expect("fonts should resolve");
         let glyph = fonts.for_char('😀');
         let raster = glyph.font.glyph_raster_image2(glyph.glyph_id, u16::MAX);
 
@@ -460,7 +455,7 @@ mod tests {
             "selected font should be able to render 😀"
         );
 
-        if let Some(emoji_font) = fonts.emoji.as_ref() {
+        if let Some(emoji_font) = fonts.emoji.get().expect("emoji lookup should have run") {
             assert!(
                 std::ptr::eq(glyph.font, emoji_font),
                 "emoji-like code points should prefer the emoji font when available"

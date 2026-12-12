@@ -3,14 +3,40 @@ name: CI
 on:
   push:
     branches: [master]
+    # Markdown under fixtures/ is test input.
+    paths-ignore: &non-code
+      - '*.md'
+      - 'docs/**'
+      - 'fonts/*.md'
+      - 'LICENSE'
+      - '.gitignore'
+      - '.github/*.md'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/PULL_REQUEST_TEMPLATE/**'
   pull_request:
     branches: [master]
+    paths-ignore: *non-code
   workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  plan:
+    name: Release plan
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install cargo-dist
+        shell: bash
+        run: |
+          version=$(awk -F'"' '/^cargo-dist-version =/ {print $2}' dist-workspace.toml)
+          curl --proto '=https' --tlsv1.2 -LsSf "https://github.com/axodotdev/cargo-dist/releases/download/v$version/cargo-dist-installer.sh" | sh
+      - run: make dist-plan
+
   fmt:
     name: Rustfmt
     runs-on: ubuntu-latest

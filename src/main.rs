@@ -6,6 +6,7 @@ mod layout;
 mod mermaid;
 mod render;
 mod style;
+mod terminal;
 mod theme;
 mod tui;
 
@@ -25,11 +26,11 @@ fn main() {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("termdown {VERSION} - Render Markdown with large-font headings in the terminal");
         println!();
-        println!("Usage: {} [OPTIONS] [FILE]", args[0]);
+        println!("Usage: {} [OPTIONS] [FILE|DIR]", args[0]);
         println!();
         println!("Arguments:");
         println!("  FILE    Markdown file to render (use - or omit for stdin)");
-        println!("  DIR     Directory to browse for Markdown files (yazi-style file browser)");
+        println!("  DIR     Browse Markdown files (j/k move, Enter opens, q quits)");
         println!();
         println!("Options:");
         println!("  -h, --help                Show this help message");
@@ -40,8 +41,7 @@ fn main() {
         println!("  --no-bell                 Disable the edge-scroll terminal bell");
         println!("  -w, --watch               Watch the file and live-reload on save (TUI only)");
         println!();
-        println!("By default, passing FILE opens it in the interactive TUI, and");
-        println!("passing a directory opens the File Browser (j/k move, Enter opens, q quits).");
+        println!("By default, passing FILE opens it in the interactive TUI.");
         println!("Piped/redirected stdout and stdin input automatically use cat mode.");
         println!();
         println!("Config: ~/.config/termdown/config.toml");
@@ -61,8 +61,6 @@ fn main() {
     let cat_flag = args.iter().any(|a| a == "--cat");
     let no_bell_flag = args.iter().any(|a| a == "--no-bell");
     let watch_flag = args.iter().any(|a| a == "--watch" || a == "-w");
-
-    let graphics_supported = supports_kitty_graphics();
 
     let mut config = config::load();
     if no_bell_flag {
@@ -108,27 +106,11 @@ fn main() {
         found
     };
 
-    let stdout_tty = io::stdout().is_tty();
-    let path_is_dir = file_arg
-        .as_deref()
-        .map(|p| p != "-" && std::path::Path::new(p).is_dir())
-        .unwrap_or(false);
-
-    // `termdown <dir>` on a TTY launches the File Browser: a yazi-style panel
-    // that scans the directory for Markdown files and live-previews them.
-    if !cat_flag && stdout_tty && path_is_dir {
-        let dir = file_arg.expect("path_is_dir implies a path");
-        tui::run_browser(&dir, &config, theme);
-        return;
-    }
-
     // TUI is the default when we have a real file path and stdout is a
     // terminal; --cat, piping/redirecting, or stdin input all fall through
     // to cat mode so scripts like `termdown foo.md | less` keep working.
-    let want_tui = !cat_flag
-        && stdout_tty
-        && !path_is_dir
-        && matches!(file_arg.as_deref(), Some(p) if p != "-");
+    let want_tui =
+        !cat_flag && matches!(file_arg.as_deref(), Some(p) if p != "-") && io::stdout().is_tty();
 
     // Watching only makes sense for the interactive TUI: cat mode renders once
     // and stdin has no path to re-read. Warn only when the user explicitly
@@ -140,7 +122,7 @@ fn main() {
     if want_tui {
         let path = file_arg.expect("want_tui implies a file path");
         let watch = config.watch.unwrap_or(false);
-        tui::run(&path, &config, theme, watch, graphics_supported);
+        tui::run(&path, &config, theme, watch);
         return;
     }
 
@@ -162,7 +144,15 @@ fn main() {
     let (Width(cols), Height(rows)) = terminal_size().unwrap_or((Width(80), Height(24)));
     let screen = render::CellSize { cols, rows };
 
-    let colors = crate::style::Colors::for_theme(theme);
+    let colors = crate::style::Colors::for_theme(theme.base);
+    let output_is_tty = io::stdout().is_tty();
+    let doc = layout::build(
+        &md,
+        &config,
+        theme,
+        output_is_tty && terminal::supports_kitty_graphics(),
+        file_arg.as_deref().map(std::path::Path::new),
+    );
 
     // iTerm2 ignores the Kitty `q=2` response-suppression flag and sends OK
     // ACKs anyway; disable ECHO there so they don't leak to the screen. Other
@@ -170,85 +160,28 @@ fn main() {
     // we don't trip Ghostty's Secure Keyboard Entry auto-enable heuristic,
     // which treats `~ECHO` as a password prompt.
     #[cfg(unix)]
-    let saved_termios = is_iterm2().then(disable_echo);
-
-    let doc = layout::build(
-        &md,
-        &config,
-        theme,
-        graphics_supported && io::stdout().is_tty(),
-    );
+    let saved_termios = if output_is_tty && !doc.images.is_empty() && terminal::is_iterm2() {
+        terminal::disable_echo()
+    } else {
+        None
+    };
     cat::print(&doc, screen, &colors, &config);
 
     #[cfg(unix)]
     {
         if let Some(saved) = saved_termios {
-            render::drain_iterm2_acks();
-            restore_termios(&saved);
+            terminal::drain_iterm2_acks();
+            terminal::restore_termios(&saved);
         } else {
-            render::flush_stdin();
+            terminal::flush_input(libc::STDIN_FILENO);
         }
     }
 }
 
-fn supports_kitty_graphics() -> bool {
-    let term_program = std::env::var("TERM_PROGRAM")
-        .unwrap_or_default()
-        .to_lowercase();
-    let term = std::env::var("TERM").unwrap_or_default().to_lowercase();
-
-    // Multiplexer panes can inherit terminal markers from the outer session.
-    if term_program == "tmux"
-        || term.starts_with("tmux")
-        || term.starts_with("screen")
-        || std::env::var_os("TMUX").is_some()
-        || std::env::var_os("STY").is_some()
-    {
-        return false;
-    }
-
-    term_program == "ghostty"
-        || term_program == "kitty"
-        || term_program == "wezterm"
-        || term_program == "iterm.app"
-        || term.contains("kitty")
-        || term.contains("ghostty")
-        || std::env::var("KITTY_WINDOW_ID").is_ok()
-}
-
-// ─── UNIX Terminal State ────────────────────────────────────────────────────
-
-fn is_iterm2() -> bool {
-    std::env::var("TERM_PROGRAM")
-        .map(|v| v.eq_ignore_ascii_case("iTerm.app"))
-        .unwrap_or(false)
-}
-
-#[cfg(unix)]
-fn disable_echo() -> libc::termios {
-    // SAFETY: tcgetattr/tcsetattr are standard POSIX calls on valid fd.
-    unsafe {
-        let mut termios: libc::termios = std::mem::zeroed();
-        libc::tcgetattr(libc::STDIN_FILENO, &mut termios);
-        let saved = termios;
-        termios.c_lflag &= !libc::ECHO;
-        libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &termios);
-        saved
-    }
-}
-
-#[cfg(unix)]
-fn restore_termios(saved: &libc::termios) {
-    // SAFETY: restoring previously saved termios state.
-    unsafe {
-        libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, saved);
-    }
-}
-
-fn resolve_theme(cli: Option<ThemeChoice>, config: Option<ThemeChoice>) -> theme::Theme {
+fn resolve_theme(cli: Option<ThemeChoice>, config: Option<ThemeChoice>) -> theme::ResolvedTheme {
     match cli.or(config).unwrap_or(ThemeChoice::Auto) {
-        ThemeChoice::Dark => theme::Theme::Dark,
-        ThemeChoice::Light => theme::Theme::Light,
+        ThemeChoice::Dark => theme::Theme::Dark.into(),
+        ThemeChoice::Light => theme::Theme::Light.into(),
         ThemeChoice::Auto => theme::detect(),
     }
 }

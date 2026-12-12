@@ -140,8 +140,9 @@ support@example.com — these are part of the autolink roadmap.
 
 ## 6. Images
 
-> Roadmap feature — `TODO.md` 中"图片支持"。当前 termdown 渲染图片的能力还不完整，本节
-> 既是覆盖目标也是回归 fixture。
+Local screenshot with a path relative to this document:
+
+![Termdown preview](../docs/screenshots/termdown_render_en_tui_demo.png)
 
 Local image (does not exist on disk — exercises the broken-path branch):
 

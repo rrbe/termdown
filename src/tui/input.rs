@@ -1,6 +1,6 @@
 //! Key-event to Action mapping for the TUI. Actions are intent-level
 //! operations (`ScrollLines(1)`, `SearchBegin { reverse: false }`, etc.);
-//! dispatching them to concrete state mutations happens in `tui::mod`.
+//! dispatching them to concrete state mutations happens in `tui::app`.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
@@ -49,7 +49,7 @@ pub fn map_normal(key: KeyEvent) -> Action {
         KeyCode::Char('b') | KeyCode::PageUp => Action::ScrollPage(-1),
 
         KeyCode::Char('G') => Action::JumpEnd,
-        // `g` alone is handled by the event loop as the first key of `gg`.
+        // `g` alone is handled by App as the first key of `gg`.
         KeyCode::Char(']') => Action::NextHeading,
         KeyCode::Char('[') => Action::PrevHeading,
 

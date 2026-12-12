@@ -1,9 +1,9 @@
 //! TUI search state — smart-case literal substring matching across
 //! `RenderedDoc.lines`. Regex support is deferred to v2.
 
-use std::{borrow::Cow, ops::Range};
+use std::ops::Range;
 
-use crate::layout::{Line, LineKind, RenderedDoc, Span};
+use crate::layout::RenderedDoc;
 
 #[derive(Debug, Clone)]
 pub struct MatchPos {
@@ -14,12 +14,65 @@ pub struct MatchPos {
 pub struct SearchState {
     /// The committed query string, retained so the match set can be rebuilt
     /// against new content after a live reload.
-    pub query: String,
-    pub matches: Vec<MatchPos>,
-    pub current: Option<usize>,
+    query: String,
+    matches: Vec<MatchPos>,
+    current: Option<usize>,
+}
+
+pub(super) struct VisibleMatch {
+    pub(super) start: usize,
+    pub(super) end: usize,
+    pub(super) is_current: bool,
 }
 
 impl SearchState {
+    pub(super) fn jump_from(&mut self, line: usize, reverse: bool) -> Option<&MatchPos> {
+        let len = self.matches.len();
+        if len == 0 {
+            return None;
+        }
+        let index = if reverse {
+            let end = self.matches.partition_point(|m| m.line_index <= line);
+            end.checked_sub(1).unwrap_or(len - 1)
+        } else {
+            self.matches.partition_point(|m| m.line_index < line) % len
+        };
+        self.current = Some(index);
+        self.matches.get(index)
+    }
+
+    pub(super) fn advance(&mut self, delta: i32) -> Option<&MatchPos> {
+        let len = self.matches.len();
+        if len == 0 {
+            return None;
+        }
+        let index =
+            (self.current.unwrap_or(0) as isize + delta as isize).rem_euclid(len as isize) as usize;
+        self.current = Some(index);
+        self.matches.get(index)
+    }
+
+    /// Matches are non-overlapping and sorted by line, then byte offset.
+    pub(super) fn visible_matches(
+        &self,
+        line: usize,
+        bytes: &Range<usize>,
+    ) -> impl Iterator<Item = VisibleMatch> + '_ {
+        let first = self
+            .matches
+            .partition_point(|m| (m.line_index, m.byte_range.end) <= (line, bytes.start));
+        let end = bytes.end;
+        self.matches[first..]
+            .iter()
+            .take_while(move |m| m.line_index == line && m.byte_range.start < end)
+            .enumerate()
+            .map(move |(i, m)| VisibleMatch {
+                start: m.byte_range.start,
+                end: m.byte_range.end,
+                is_current: self.current == Some(first + i),
+            })
+    }
+
     pub fn new(query: &str, doc: &RenderedDoc) -> Self {
         Self {
             query: query.to_string(),
@@ -57,76 +110,63 @@ fn nearest_match_index(matches: &[MatchPos], anchor: &MatchPos) -> Option<usize>
     let a = key(anchor);
     Some(
         matches
-            .iter()
-            .position(|m| key(m) >= a)
-            .unwrap_or(matches.len() - 1),
+            .partition_point(|m| key(m) < a)
+            .min(matches.len() - 1),
     )
 }
 
 /// Scan the document and return every match position (line index + byte range).
-pub fn find_all(query: &str, doc: &RenderedDoc) -> Vec<MatchPos> {
+fn find_all(query: &str, doc: &RenderedDoc) -> Vec<MatchPos> {
     if query.is_empty() {
         return Vec::new();
     }
     let case_insensitive = !query.chars().any(|c| c.is_uppercase());
+    let needle = if case_insensitive {
+        query.to_lowercase()
+    } else {
+        query.to_string()
+    };
     let mut out = Vec::new();
-    for (i, line) in doc.lines.iter().enumerate() {
-        let haystack = line_text(line);
-        find_in_line(&haystack, query, case_insensitive, i, &mut out);
+    for (line_index, line) in doc.lines.iter().enumerate() {
+        let text = line.text();
+        let lower;
+        let haystack = if case_insensitive {
+            lower = text.to_lowercase();
+            lower.as_str()
+        } else {
+            &text
+        };
+        let needs_mapping = case_insensitive && !text.is_ascii() && haystack != text;
+        let mut original_bytes = lowercase_byte_map(&text);
+        for (start, _) in haystack.match_indices(&needle) {
+            let end = start + needle.len();
+            let byte_range = if needs_mapping {
+                original_bytes(start).start..original_bytes(end - 1).end
+            } else {
+                start..end
+            };
+            out.push(MatchPos {
+                line_index,
+                byte_range,
+            });
+        }
     }
     out
 }
 
-fn line_text(line: &Line) -> Cow<'_, str> {
-    if let LineKind::Mermaid { labels, .. } = &line.kind {
-        return Cow::Borrowed(labels);
-    }
-    let mut s = String::new();
-    for sp in &line.spans {
-        match sp {
-            Span::Text { content, .. } | Span::Link { content, .. } => s.push_str(content),
-            Span::HeadingImage { .. } => {}
+/// Unicode lowercasing can expand or shrink a character. Walk the original
+/// once as matches arrive in order, mapping both ends to whole characters.
+fn lowercase_byte_map(text: &str) -> impl FnMut(usize) -> Range<usize> + '_ {
+    let mut chars = text.char_indices();
+    let mut folded_end = 0;
+    let mut original = 0..0;
+    move |byte| {
+        while folded_end <= byte {
+            let (i, ch) = chars.next().expect("match inside lowercased line");
+            folded_end += ch.to_lowercase().map(char::len_utf8).sum::<usize>();
+            original = i..i + ch.len_utf8();
         }
-    }
-    Cow::Owned(s)
-}
-
-fn find_in_line(
-    haystack: &str,
-    needle: &str,
-    case_insensitive: bool,
-    line_index: usize,
-    out: &mut Vec<MatchPos>,
-) {
-    if case_insensitive {
-        let lower = haystack.to_lowercase();
-        let nlow = needle.to_lowercase();
-        // NOTE: for ASCII, to_lowercase preserves byte positions so match
-        // offsets in `lower` map 1-to-1 to offsets in the original haystack.
-        // For non-ASCII, to_lowercase can change byte lengths (e.g. 'Ä' → 'ä'
-        // differs in byte length), so reported ranges may be off. This is a
-        // known v1 limitation; revisit if snapshot tests reveal issues.
-        find_all_offsets(&lower, &nlow, line_index, needle.len(), out);
-    } else {
-        find_all_offsets(haystack, needle, line_index, needle.len(), out);
-    }
-}
-
-fn find_all_offsets(
-    haystack: &str,
-    needle: &str,
-    line_index: usize,
-    needle_len: usize,
-    out: &mut Vec<MatchPos>,
-) {
-    let mut start = 0usize;
-    while let Some(off) = haystack[start..].find(needle) {
-        let abs = start + off;
-        out.push(MatchPos {
-            line_index,
-            byte_range: abs..abs + needle_len,
-        });
-        start = abs + needle_len.max(1);
+        original.clone()
     }
 }
 
@@ -163,6 +203,16 @@ mod tests {
     }
 
     #[test]
+    fn lowercase_matches_use_original_utf8_offsets() {
+        let text = "İK Foo";
+        let doc = doc_with(&[text]);
+        for (query, expected) in [("i", "İ"), ("k", "K"), ("foo", "Foo")] {
+            let m = find_all(query, &doc);
+            assert_eq!(&text[m[0].byte_range.clone()], expected);
+        }
+    }
+
+    #[test]
     fn mixed_case_query_is_case_sensitive() {
         let doc = doc_with(&["Hello World", "hello there"]);
         let m = find_all("Hello", &doc);
@@ -182,6 +232,21 @@ mod tests {
     }
 
     #[test]
+    fn matching_rows_include_overlaps_and_keep_the_current_match() {
+        let doc = doc_with(&["foo", "foo bar foo baz foo", "foo"]);
+        let mut state = SearchState::new("foo", &doc);
+        assert_eq!(state.jump_from(1, false).unwrap().byte_range, 0..3);
+        state.advance(1);
+        let visible: Vec<_> = state.visible_matches(1, &(2..16)).collect();
+        assert_eq!(visible.len(), 2);
+        assert!(!visible[0].is_current);
+        assert!(visible[1].is_current);
+        assert_eq!(visible[1].start, 8);
+        assert_eq!(state.visible_matches(1, &(3..8)).count(), 0);
+        assert_eq!(state.jump_from(1, true).unwrap().byte_range, 16..19);
+    }
+
+    #[test]
     fn empty_query_returns_no_matches() {
         let doc = doc_with(&["anything"]);
         assert!(find_all("", &doc).is_empty());
@@ -192,14 +257,15 @@ mod tests {
         let doc = crate::layout::build(
             "```mermaid\nflowchart LR\nA[Ready & set] --> B[Done]\n```",
             &crate::config::Config::default(),
-            crate::theme::Theme::Dark,
+            crate::theme::Theme::Dark.into(),
             true,
+            None,
         );
         let matches = find_all("ready & set", &doc);
         assert_eq!(matches.len(), 1);
         assert!(matches!(
             doc.lines[matches[0].line_index].kind,
-            LineKind::Mermaid { .. }
+            LineKind::BodyImage { .. }
         ));
     }
 

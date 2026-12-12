@@ -1,0 +1,285 @@
+use std::path::Path;
+
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+
+use super::html::{self, HtmlFragment};
+use super::inline::{self, ImageSource, Inline};
+use super::table::Table;
+use super::{code, HeadingEntry, Line, LineKind, RenderedDoc};
+use crate::frontmatter;
+use crate::render::LocalImages;
+use crate::theme::Theme;
+
+pub(super) fn parse(md: &str, theme: Theme, image_dir: Option<&Path>) -> RenderedDoc {
+    let mut opts = Options::empty();
+    opts.insert(Options::ENABLE_STRIKETHROUGH);
+    opts.insert(Options::ENABLE_TABLES);
+    opts.insert(Options::ENABLE_TASKLISTS);
+    // Both metadata block flavors are always enabled — they only ever match
+    // at line 1 column 1, so they can't false-positive in regular content.
+    // The `metadata` config knob gates *display*, not parsing.
+    opts.insert(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS);
+    opts.insert(Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS);
+    let mut parser = Parser::new_ext(md, opts);
+
+    let mut blocks = Blocks::default();
+    let mut images = image_dir.map(LocalImages::new);
+    let mut table = None;
+    while let Some(event) = parser.next() {
+        let image = match &event {
+            Event::Start(Tag::Image { dest_url, .. }) => Some(ImageSource {
+                src: dest_url.to_string(),
+                alt: inline::image_alt(&mut parser),
+            }),
+            Event::InlineHtml(tag) => html::images(tag).next().map(|(_, image)| image),
+            _ => None,
+        };
+        if let Some(image) = image {
+            let loaded = images
+                .as_mut()
+                .filter(|_| table.is_none())
+                .and_then(|local| local.load(&image.src));
+            if let Some(loaded) = loaded {
+                if !blocks.flush() {
+                    blocks.gap(LineKind::Blank);
+                }
+                let links = blocks.inline.image_link(&image.alt);
+                blocks.doc.push_body_image(loaded, image.alt, links);
+            } else {
+                blocks.inline.placeholder(&image);
+            }
+            continue;
+        }
+
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                blocks.heading(level, inline::heading_text(&mut parser));
+            }
+            Event::Start(Tag::Paragraph) if blocks.in_body() => {
+                blocks.gap(LineKind::Blank);
+            }
+            Event::End(TagEnd::Paragraph) => blocks.end_paragraph(),
+            Event::Start(Tag::MetadataBlock(kind)) => {
+                let mut raw = String::new();
+                for event in parser.by_ref() {
+                    match event {
+                        Event::Text(t) => raw.push_str(&t),
+                        Event::End(TagEnd::MetadataBlock(_)) => break,
+                        _ => {}
+                    }
+                }
+                blocks.doc.metadata = Some(frontmatter::parse(&raw, kind.into()));
+            }
+            Event::Start(Tag::BlockQuote(..)) => {
+                if blocks.quote_depth == 0 {
+                    blocks.gap(LineKind::Blank);
+                }
+                blocks.quote_depth += 1;
+            }
+            Event::End(TagEnd::BlockQuote(..)) => blocks.quote_depth -= 1,
+            Event::Start(Tag::List(start)) => {
+                if blocks.lists.is_empty() {
+                    blocks.gap(LineKind::Blank);
+                } else {
+                    blocks.flush();
+                }
+                blocks.lists.push(start);
+            }
+            Event::End(TagEnd::List(..)) => {
+                blocks.lists.pop();
+            }
+            Event::Start(Tag::Item) => blocks.start_item(),
+            Event::End(TagEnd::Item) => {
+                blocks.flush();
+            }
+            Event::TaskListMarker(checked) => {
+                if let Some(indent) = blocks.inline.prefix.strip_suffix("• ") {
+                    let marker = if checked { "[✓]" } else { "[ ]" };
+                    blocks.inline.prefix = format!("{indent}{marker} ");
+                }
+            }
+            Event::Start(Tag::CodeBlock(kind)) => {
+                blocks.gap(LineKind::Blank);
+                let lang = match kind {
+                    CodeBlockKind::Fenced(info) if !info.is_empty() => Some(info.into_string()),
+                    _ => None,
+                };
+                let mut source = String::new();
+                for event in parser.by_ref() {
+                    match event {
+                        Event::Text(text) => source.push_str(&text),
+                        Event::End(TagEnd::CodeBlock) => break,
+                        _ => {}
+                    }
+                }
+                code::push_block(&mut blocks.doc, &source, lang, theme, image_dir.is_some());
+            }
+            Event::Rule => {
+                blocks.gap(LineKind::Blank);
+                blocks.empty_line(LineKind::HorizontalRule);
+            }
+            Event::Start(Tag::Table(..)) => {
+                blocks.gap(LineKind::Blank);
+                table = Some(Table::default());
+            }
+            Event::End(TagEnd::Table) => {
+                table.take().unwrap().finish(&mut blocks.doc.lines);
+            }
+            Event::End(TagEnd::TableHead | TagEnd::TableRow) => {
+                table.as_mut().unwrap().finish_row();
+            }
+            Event::End(TagEnd::TableCell) => {
+                table.as_mut().unwrap().push_cell(blocks.inline.take());
+            }
+            Event::Start(Tag::HtmlBlock) => {
+                blocks.gap(LineKind::Blank);
+                html::push_block(&mut parser, &mut blocks.doc, images.as_mut());
+            }
+            Event::Html(text) => html::push_text(&mut blocks.doc.lines, &text),
+            Event::InlineHtml(tag) => match html::parse_html_fragment(&tag) {
+                HtmlFragment::Open { name } => blocks.inline.tag(name, true),
+                HtmlFragment::Close { name } => blocks.inline.tag(name, false),
+                HtmlFragment::SelfClose { name } if name.eq_ignore_ascii_case("br") => {
+                    blocks.flush();
+                }
+                HtmlFragment::SelfClose { name } if name.eq_ignore_ascii_case("hr") => {
+                    blocks.flush();
+                    blocks.empty_line(LineKind::HorizontalRule);
+                }
+                _ => {}
+            },
+            Event::SoftBreak | Event::HardBreak => {
+                blocks.flush();
+                if !blocks.lists.is_empty() {
+                    blocks.inline.prefix = "  ".repeat(blocks.lists.len() + 1);
+                }
+            }
+            Event::Text(t) => blocks.inline.push(&t),
+            Event::Start(Tag::Strong) => blocks.inline.format(|style| style.bold = true),
+            Event::End(TagEnd::Strong) => blocks.inline.format(|style| style.bold = false),
+            Event::Start(Tag::Emphasis) => blocks.inline.format(|style| style.italic = true),
+            Event::End(TagEnd::Emphasis) => blocks.inline.format(|style| style.italic = false),
+            Event::Start(Tag::Strikethrough) => {
+                blocks.inline.format(|style| style.strikethrough = true)
+            }
+            Event::End(TagEnd::Strikethrough) => {
+                blocks.inline.format(|style| style.strikethrough = false)
+            }
+            Event::Start(Tag::Link { dest_url, .. }) => blocks.inline.start_link(&dest_url),
+            Event::End(TagEnd::Link) => blocks.inline.end_link(),
+            Event::Code(code) => {
+                blocks.inline.code(true);
+                blocks.inline.push(&code);
+                blocks.inline.code(false);
+            }
+            _ => {}
+        }
+    }
+    blocks.doc
+}
+
+#[derive(Default)]
+struct Blocks {
+    doc: RenderedDoc,
+    inline: Inline,
+    quote_depth: u8,
+    /// Each list holds the next number, or None for a bullet list.
+    lists: Vec<Option<u64>>,
+    paragraph_end: Option<usize>,
+}
+
+impl Blocks {
+    fn in_body(&self) -> bool {
+        self.quote_depth == 0 && self.lists.is_empty()
+    }
+
+    fn end_paragraph(&mut self) {
+        if self.flush() && self.in_body() {
+            self.paragraph_end = Some(self.doc.lines.len());
+        }
+    }
+
+    fn start_item(&mut self) {
+        let indent = "  ".repeat(self.lists.len());
+        self.inline.prefix = match self.lists.last_mut() {
+            Some(Some(number)) => {
+                let prefix = format!("{indent}{number}. ");
+                *number += 1;
+                prefix
+            }
+            _ => format!("{indent}• "),
+        };
+    }
+
+    fn empty_line(&mut self, kind: LineKind) {
+        self.doc.lines.push(Line {
+            kind,
+            spans: Vec::new(),
+        });
+    }
+
+    fn gap(&mut self, kind: LineKind) {
+        if self
+            .doc
+            .lines
+            .last()
+            .is_some_and(|line| !matches!(line.kind, LineKind::Blank))
+        {
+            self.empty_line(kind);
+        }
+    }
+
+    fn heading(&mut self, level: HeadingLevel, text: String) {
+        let after_paragraph = self.paragraph_end == Some(self.doc.lines.len());
+        self.gap(if level == HeadingLevel::H3 && after_paragraph {
+            LineKind::BeforeH3
+        } else {
+            LineKind::Blank
+        });
+        let level = level as u8;
+        self.doc.headings.push(HeadingEntry {
+            level,
+            line_index: self.doc.lines.len(),
+        });
+        self.doc.lines.push(Line {
+            kind: LineKind::Heading { level, image: None },
+            spans: vec![super::Span::Text {
+                content: text,
+                style: super::Style {
+                    bold: true,
+                    ..Default::default()
+                },
+            }],
+        });
+    }
+
+    /// Emit only actual content. A pending list marker alone is not an item.
+    fn flush(&mut self) -> bool {
+        let spans = self.inline.take();
+        if spans.is_empty() {
+            return false;
+        }
+        let kind = if self.quote_depth > 0 {
+            LineKind::BlockQuote {
+                depth: self.quote_depth,
+            }
+        } else if !self.lists.is_empty() {
+            LineKind::ListItem {
+                depth: self.lists.len() as u8,
+            }
+        } else {
+            if let [.., Line {
+                kind: LineKind::Heading { level: 1..=3, .. },
+                ..
+            }, gap] = self.doc.lines.as_mut_slice()
+            {
+                if matches!(gap.kind, LineKind::Blank) {
+                    gap.kind = LineKind::HeadingGap;
+                }
+            }
+            LineKind::Body
+        };
+        self.doc.lines.push(Line { spans, kind });
+        true
+    }
+}

@@ -1,140 +1,94 @@
 # Termdown
 
-[中文文档](README_CN.md)
+[中文文档](README_CN.md) · [Usage guide](docs/USAGE.md) · [Project overview](docs/OVERVIEW.md)
 
-termdown uses the Kitty graphics protocol to render Markdown with large-font headings in the terminal, providing a reading experience closer to a GUI Markdown reader.
+Read Markdown in your terminal with large headings, syntax highlighting, and Mermaid diagrams.
+<br><br>
+<img src="docs/screenshots/termdown_render_en_tui_demo.png" width="680" alt="Termdown in Ghostty showing a Mermaid flowchart and shell commands for previewing a README">
 
-<table>
-<tr>
-<td><img src="https://raw.githubusercontent.com/rrbe/termdown/master/docs/screenshots/termdown_render_cn_demo.png" width="380" alt="termdown rendering the Chinese README" /></td>
-<td><img src="https://raw.githubusercontent.com/rrbe/termdown/master/docs/screenshots/termdown_render_en_tui_demo.png" width="380" alt="termdown rendering the English README in TUI mode" /></td>
-</tr>
-</table>
+## Quick start
 
-## Features
+Use a terminal that supports the Kitty graphics protocol, such as [Ghostty](https://ghostty.org), [kitty](https://sw.kovidgoyal.net/kitty/), or [iTerm2](https://iterm2.com).
 
-termdown rasterizes H1-H3 headings as PNG images and draws them directly in the terminal through the Kitty graphics protocol. It provides two modes:
-
-- **Interactive TUI** (default) -- `termdown README.md` provides a vim/less-like experience with paging, search, a table of contents, and link navigation for longer documents.
-- **Direct output** -- `termdown --cat README.md` prints rendered Markdown like `cat`, making it suitable for short documents. Piped or redirected output uses text headings instead of Kitty images.
-
-H4-H6 headings always use ANSI bold text instead of simulating more font sizes and weights that could reduce readability in a terminal.
-
-Fenced `mermaid` blocks, including flowcharts and sequence diagrams, render as diagrams in the TUI and in `--cat` on supported terminals. Diagrams follow the selected theme and scale to fit the available space. Pipes, redirects, and blocks that cannot be rendered show the Mermaid source.
-
-## Installation
-
-### Cargo
+[Download a prebuilt binary](https://github.com/rrbe/termdown/releases/latest) or install with Cargo (Rust 1.95+).
 
 ```sh
 cargo install termdown
 ```
 
-Installs into `~/.cargo/bin/`. Requires Rust 1.95+.
+Open a project's README in the interactive reader.
 
-### Install script
+```sh
+termdown README.md
+```
 
-**macOS / Linux:**
+- Press `t` for the table of contents or `]` to jump to the next heading.
+- Press `/` to search and `n` to jump to the next match.
+- Press `Enter` to follow a link. Local Markdown files open in the reader.
+- Press `?` for keyboard shortcuts or `q` to quit.
+
+## Preview as you write
+
+Edit `README.md` in one pane and run Termdown in another.
+
+```sh
+termdown --watch README.md
+```
+
+The preview refreshes on save, keeping your scroll position and active search.
+
+## Print to the terminal
+
+Use `--cat` to print the rendered document and return to the shell. Termdown does this automatically when it reads from standard input.
+
+```sh
+# Read the working copy
+termdown --cat README.md
+
+# Read the last committed version
+git show HEAD:README.md | termdown
+```
+
+In a supported terminal, both the reader and `--cat` display H1–H3 at larger sizes and render `mermaid` blocks as diagrams. If you pipe the output to another command or redirect it to a file, Termdown uses text headings and preserves the Mermaid source.
+
+## Customize the reader
+
+Termdown picks a theme based on your terminal's background. To override it, run `termdown --theme light README.md` or use `--theme dark`.
+
+Set defaults for the theme, heading fonts, and live preview in `~/.config/termdown/config.toml`. See the [sample configuration](config.example.toml) for all settings or run `termdown --help` for command-line options.
+
+## Other ways to install
+
+**macOS and Linux**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/rrbe/termdown/master/install.sh | bash
 ```
 
-Installs to `/usr/local/bin` by default. Set `TERMDOWN_INSTALL_DIR` to override it.
+The script installs to `/usr/local/bin` by default. Set `TERMDOWN_INSTALL_DIR` to choose another directory.
 
-**Windows (PowerShell):**
+**Windows (PowerShell)**
 
 ```powershell
 powershell -ExecutionPolicy Bypass -c "irm https://github.com/rrbe/termdown/releases/latest/download/termdown-installer.ps1 | iex"
 ```
 
-The macOS/Linux command is a compatibility wrapper: it understands both the new
-cargo-dist archive layout and the legacy archive layout. The Windows installer
-is available on releases built with cargo-dist. **To update, just re-run the
-install command.**
+Run the installer again to update. For manual installation, download the archive for your platform and its SHA-256 checksum from the [latest release](https://github.com/rrbe/termdown/releases/latest).
 
-Or, with [`cargo-binstall`](https://github.com/cargo-bins/cargo-binstall) (fetches the prebuilt binary, no compile):
+**Other Cargo commands**
 
-```sh
-cargo binstall termdown
-```
-
-<details>
-<summary>Manual download</summary>
-
-```sh
-TARGET=aarch64-apple-darwin
-BASE="https://github.com/rrbe/termdown/releases/latest/download"
-
-curl -LO "${BASE}/termdown-${TARGET}.tar.xz"
-curl -LO "${BASE}/termdown-${TARGET}.tar.xz.sha256"
-shasum -a 256 -c "termdown-${TARGET}.tar.xz.sha256"
-
-tar xf "termdown-${TARGET}.tar.xz"
-sudo mv "termdown-${TARGET}/termdown" /usr/local/bin/
-```
-
-</details>
-
-### Install from source
-
-```sh
-cargo install --git https://github.com/rrbe/termdown
-```
+- `cargo binstall termdown` installs a prebuilt binary with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall).
+- `cargo install --git https://github.com/rrbe/termdown` builds from the latest source.
 
 ## Uninstall
 
-If you installed from crates.io:
+For Cargo installations, run `cargo uninstall termdown`.
+
+If you used the macOS or Linux install script, run the following command to remove Termdown and keep your settings. Omit `TERMDOWN_KEEP_CONFIG=1` to delete the configuration directory too.
 
 ```sh
-cargo uninstall termdown
+curl -fsSL https://raw.githubusercontent.com/rrbe/termdown/master/uninstall.sh | TERMDOWN_KEEP_CONFIG=1 bash
 ```
-
-If you installed from the shell installer:
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/rrbe/termdown/master/uninstall.sh | bash
-```
-
-Manual cleanup:
-
-```sh
-rm $(which termdown)
-rm -rf ~/.config/termdown
-```
-
-## Usage
-
-```sh
-# Open a file in the interactive TUI (default)
-termdown README.md
-
-# Plain cat-style output (non-interactive, pipe-friendly)
-termdown --cat README.md
-cat notes.md | termdown
-
-# Pick a theme; show help
-termdown --theme light README.md
-termdown --help
-
-# Live preview: re-render on every save (edit in your editor, watch here)
-termdown --watch notes.md
-```
-
-## Documentation
-
-- [Usage guide](docs/USAGE.md)
-- [Project overview](docs/OVERVIEW.md)
-- Configuration and defaults: [`config.example.toml`](config.example.toml)
-- Configuration file: `~/.config/termdown/config.toml`
-
-## Terminal Support
-
-Requires a terminal with **Kitty graphics protocol** support, such as:
-
-- [Kitty](https://sw.kovidgoyal.net/kitty/)
-- [iTerm2](https://iterm2.com)
-- [Ghostty](https://ghostty.org)
 
 ## License
 
