@@ -50,13 +50,13 @@ impl<W: Write> CatOutput<W> {
         let Some(cell) = pixels else {
             let width = CellPixels::default().width_for(cols);
             let scale = (img.px_width > width).then_some(render::ImageScale::Columns(cols));
-            self.line(&render::kitty_display(&img.png, scale, None))?;
+            self.line(&render::kitty::display(&img.png, scale, None))?;
             return Ok(());
         };
 
         let fit = cell.heading_fit(img, cols, before_paragraph);
         let png = img.png_for(fit.scale)?;
-        self.line(&render::kitty_display(&png, None, Some(fit.offset_y)))?;
+        self.line(&render::kitty::display(&png, None, Some(fit.offset_y)))?;
         // C=1 leaves the cursor at the placement origin. line() advanced one row.
         for _ in 1..fit.rows {
             self.line("")?;
@@ -129,12 +129,12 @@ pub fn print(doc: &RenderedDoc, screen: CellSize, colors: &Colors, config: &Conf
     }
 
     let pixels = if is_tty && !doc.images.is_empty() {
-        CellMetrics::query(None)
+        crate::terminal::cell_metrics(None)
     } else {
         CellMetrics::default()
     };
     for (line_index, _) in doc.display_lines(pixels.heading, screen.cols) {
-        write_line(&mut out, doc, line_index, is_tty, pixels, screen, colors);
+        write_line(&mut out, doc, line_index, pixels, screen, colors);
     }
     let _ = out.inner.flush();
 }
@@ -143,7 +143,6 @@ fn write_line<W: Write>(
     out: &mut CatOutput<W>,
     doc: &RenderedDoc,
     line_index: usize,
-    display_images: bool,
     pixels: CellMetrics,
     screen: CellSize,
     colors: &Colors,
@@ -158,38 +157,29 @@ fn write_line<W: Write>(
             let width = term_width.min(62).saturating_sub(2).max(1);
             let _ = out.line(&format!("{DIM_ON}{}{RESET}", "\u{2500}".repeat(width)));
         }
-        LineKind::Heading { id, .. } => {
-            if let (true, Some(image_id)) = (display_images, id) {
-                if let Some(img) = doc.image(*image_id) {
-                    let _ = out.heading(
-                        img,
-                        screen.cols,
-                        pixels.heading,
-                        doc.heading_before_paragraph(line_index),
-                    );
-                    return;
-                }
-            }
-            let text = doc
-                .headings
-                .iter()
-                .find(|heading| heading.line_index == line_index)
-                .map(|heading| heading.text.clone())
-                .unwrap_or_else(|| render_spans_plain(&line.spans));
-            let _ = out.line(&format!("{BOLD_ON}{text}{RESET}"));
-        }
-        LineKind::BodyImage {
-            id, width, height, ..
+
+        LineKind::Heading {
+            image: Some(image), ..
         } => {
-            if let Some(img) = doc.image(*id) {
-                let area = CellSize {
-                    cols: screen.cols,
-                    rows: screen.rows.saturating_sub(1),
-                };
-                let fit = pixels.body_fit(*width, *height, area);
-                if let Ok(png) = img.png_for(fit.scale) {
-                    let _ = out.line(&render::kitty_display(&png, fit.scale, None));
-                }
+            let _ = out.heading(
+                &doc.images[*image],
+                screen.cols,
+                pixels.heading,
+                doc.heading_before_paragraph(line_index),
+            );
+        }
+        LineKind::Heading { image: None, .. } => {
+            let _ = out.line(&format!("{BOLD_ON}{}{RESET}", line.text()));
+        }
+        LineKind::BodyImage { image, .. } => {
+            let img = &doc.images[*image];
+            let area = CellSize {
+                cols: screen.cols,
+                rows: screen.rows.saturating_sub(1),
+            };
+            let fit = pixels.body_fit(img.px_width, img.px_height, area);
+            if let Ok(png) = img.png_for(fit.scale) {
+                let _ = out.line(&render::kitty::display(&png, fit.scale, None));
             }
         }
         LineKind::BlockQuote { depth } => {
@@ -280,43 +270,30 @@ fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
     lines
 }
 
-fn render_spans_plain(spans: &[Span]) -> String {
-    let mut s = String::new();
-    for sp in spans {
-        match sp {
-            Span::Text { content, .. } | Span::Link { content, .. } => s.push_str(content),
-            Span::HeadingImage { .. } => {}
-        }
-    }
-    s
-}
-
 fn render_spans_ansi(spans: &[Span], colors: &Colors) -> String {
     let mut out = String::new();
-    for sp in spans {
-        match sp {
-            Span::Text { content, style } => {
-                push_style_on(&mut out, style);
-                out.push_str(content);
-                push_style_off(&mut out, style);
-            }
-            Span::Link {
-                content,
-                url,
-                style,
-            } => {
-                out.push_str(colors.link);
-                out.push_str(UNDERLINE_ON);
-                push_style_on(&mut out, style);
-                out.push_str(content);
-                push_style_off(&mut out, style);
+    for group in spans.chunk_by(Span::same_link) {
+        for span in group {
+            let style = match span {
+                Span::Text { style, .. } => style,
+                Span::Link { style, .. } => {
+                    out.push_str(colors.link);
+                    out.push_str(UNDERLINE_ON);
+                    style
+                }
+            };
+            push_style_on(&mut out, style);
+            out.push_str(span.content());
+            push_style_off(&mut out, style);
+            if matches!(span, Span::Link { .. }) {
                 out.push_str(UNDERLINE_OFF);
                 out.push_str(RESET);
-                if !url.is_empty() {
-                    out.push_str(&format!(" {}({url}){RESET}", colors.url));
-                }
             }
-            Span::HeadingImage { .. } => {}
+        }
+        if let Span::Link { url, .. } = &group[0] {
+            if !url.is_empty() {
+                out.push_str(&format!(" {}({url}){RESET}", colors.url));
+            }
         }
     }
     out
@@ -389,17 +366,18 @@ mod tests {
             &format!("## Guide\n\n{following}"),
             &Config::default(),
             theme.into(),
-            false,
+            true,
             None,
         );
         let img = &mut doc.images[0];
         // A 2:1 source fits in 80 x 40 px, leaving a half-row gap before a paragraph.
         img.px_width = 160;
         img.px_height = 80;
-        img.png.clear();
+        let mut png = Vec::new();
         image::RgbaImage::new(160, 80)
-            .write_to(&mut io::Cursor::new(&mut img.png), image::ImageFormat::Png)
+            .write_to(&mut io::Cursor::new(&mut png), image::ImageFormat::Png)
             .unwrap();
+        img.png = png.into();
         let mut out = CatOutput {
             inner: Vec::new(),
             margin: LEFT_MARGIN,
@@ -414,7 +392,7 @@ mod tests {
             ..CellMetrics::default()
         };
         for (i, _) in doc.display_lines(pixels.heading, screen.cols) {
-            write_line(&mut out, &doc, i, true, pixels, screen, &colors);
+            write_line(&mut out, &doc, i, pixels, screen, &colors);
         }
         String::from_utf8(out.inner).unwrap()
     }
