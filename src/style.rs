@@ -1,6 +1,6 @@
 use unicode_width::UnicodeWidthChar;
 
-use crate::theme::Theme;
+use crate::theme::{ResolvedTheme, Theme};
 
 // ─── Heading Styles ─────────────────────────────────────────────────────────
 
@@ -14,72 +14,75 @@ pub struct HeadingStyle {
     pub pad_bottom: u32,
 }
 
-pub fn heading_style(level: u8, theme: Theme) -> HeadingStyle {
-    match (level, theme) {
-        // ── Dark theme ──────────────────────────────────────────
-        // H1: yellow on purple (#ffff87 on #5f5fff)
-        (1, Theme::Dark) => HeadingStyle {
+pub fn heading_style(level: u8, theme: ResolvedTheme) -> HeadingStyle {
+    if level == 1 {
+        return HeadingStyle {
             size: 96.0,
-            color: [255, 255, 135, 255],
-            bg_color: Some([95, 95, 255, 255]),
-            tracking: 2.5,
-            pad_x: 20,
-            pad_top: 4,
-            pad_bottom: 2,
-        },
-        // H2: deep sky blue (#00afff), transparent bg
-        (2, Theme::Dark) => HeadingStyle {
-            size: 72.0,
-            color: [0, 175, 255, 255],
-            bg_color: None,
-            tracking: 1.5,
-            pad_x: 2,
-            pad_top: 2,
-            pad_bottom: 1,
-        },
-        // H3+: deep sky blue (#00afff), transparent bg
-        (_, Theme::Dark) => HeadingStyle {
-            size: 56.0,
-            color: [0, 175, 255, 255],
-            bg_color: None,
-            tracking: 1.0,
-            pad_x: 2,
-            pad_top: 1,
-            pad_bottom: 1,
-        },
-
-        // ── Light theme ─────────────────────────────────────────
-        // H1: white on indigo (#ffffff on #4338ca)
-        (1, Theme::Light) => HeadingStyle {
-            size: 96.0,
-            color: [255, 255, 255, 255],
+            color: [255; 4],
             bg_color: Some([67, 56, 202, 255]),
             tracking: 2.5,
             pad_x: 20,
             pad_top: 4,
             pad_bottom: 2,
-        },
-        // H2: dark blue (#0050a0), transparent bg
-        (2, Theme::Light) => HeadingStyle {
-            size: 72.0,
-            color: [0, 80, 160, 255],
-            bg_color: None,
-            tracking: 1.5,
-            pad_x: 2,
-            pad_top: 2,
-            pad_bottom: 1,
-        },
-        // H3+: dark blue (#0050a0), transparent bg
-        (_, Theme::Light) => HeadingStyle {
-            size: 56.0,
-            color: [0, 80, 160, 255],
-            bg_color: None,
-            tracking: 1.0,
-            pad_x: 2,
-            pad_top: 1,
-            pad_bottom: 1,
-        },
+        };
     }
+
+    let blue = match theme.base {
+        Theme::Dark => [0, 175, 255, 255],
+        Theme::Light => [0, 80, 160, 255],
+    };
+    let color = match (level, theme.background) {
+        (2 | 3, Some(bg)) => contrasting_blue(blue, bg),
+        _ => blue,
+    };
+    let (size, tracking, pad_top) = if level == 2 {
+        (72.0, 1.5, 2)
+    } else {
+        (56.0, 1.0, 1)
+    };
+    HeadingStyle {
+        size,
+        color,
+        bg_color: None,
+        tracking,
+        pad_x: 2,
+        pad_top,
+        pad_bottom: 1,
+    }
+}
+
+fn relative_luminance(rgb: [f64; 3]) -> f64 {
+    let [r, g, b] = rgb.map(|v| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+fn contrasting_blue([r, g, b, alpha]: [u8; 4], background: [f64; 3]) -> [u8; 4] {
+    let bg = relative_luminance(background);
+    let contrast = |fg: f64| (fg.max(bg) + 0.05) / (fg.min(bg) + 0.05);
+    let target = if contrast(1.0) > contrast(0.0) {
+        255.0
+    } else {
+        0.0
+    };
+
+    // Mix in sRGB and test the quantized color that goes into the PNG.
+    let mut rgb = [r, g, b];
+    for step in 1..=255 {
+        if contrast(relative_luminance(rgb.map(|v| f64::from(v) / 255.0))) >= 4.5 {
+            break;
+        }
+        rgb = [r, g, b].map(|v| {
+            let v = f64::from(v);
+            (v + (target - v) * f64::from(step) / 255.0).round() as u8
+        });
+    }
+    [rgb[0], rgb[1], rgb[2], alpha]
 }
 
 // ─── ANSI Escape Codes ──────────────────────────────────────────────────────

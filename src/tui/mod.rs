@@ -22,8 +22,8 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::config::Config;
 use crate::layout;
-use crate::render::CellPixels;
-use crate::theme::Theme;
+use crate::render::CellMetrics;
+use crate::theme::{ResolvedTheme, Theme};
 use crate::tui::search::SearchState;
 
 use viewport::Viewport;
@@ -131,7 +131,7 @@ struct App {
     term_size: (u16, u16),
     should_quit: bool,
     config: crate::config::Config,
-    theme: crate::theme::Theme,
+    theme: ResolvedTheme,
     /// Next `event_loop` iteration should force a full-screen clear and
     /// redraw (text + kitty placements). Set whenever state changes in a way
     /// that may leave stale terminal cells behind (scroll, toc toggle, doc
@@ -150,7 +150,7 @@ impl App {
         body_height: u16,
         width: u16,
         config: crate::config::Config,
-        theme: crate::theme::Theme,
+        theme: ResolvedTheme,
     ) -> Self {
         let mut app = App {
             docs: Vec::new(),
@@ -198,16 +198,6 @@ impl App {
         };
         self.docs.push(entry);
         self.docs.len() - 1
-    }
-
-    /// Transmit the active doc's images to the terminal. Idempotent for repeats
-    /// (kitty drops re-registration of the same id silently; `ImageLifecycle`
-    /// also tracks already-registered ids).
-    fn register_active_images<W: Write>(&mut self, w: &mut W) -> io::Result<()> {
-        for image in &self.docs[self.cursor].doc.images {
-            self.images.register(w, image.id, &image.png)?;
-        }
-        Ok(())
     }
 
     /// Open a link target. If it's a local `.md` file, pushes a new DocEntry
@@ -450,7 +440,13 @@ fn reload_active_doc(app: &mut App) {
     app.needs_full_redraw = true;
 }
 
-pub fn run(path: &str, config: &Config, theme: Theme, watch: bool, graphics_supported: bool) {
+pub fn run(
+    path: &str,
+    config: &Config,
+    theme: ResolvedTheme,
+    watch: bool,
+    graphics_supported: bool,
+) {
     let source = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) => {
@@ -470,7 +466,7 @@ fn run_ui(
     doc: layout::RenderedDoc,
     path: String,
     config: Config,
-    theme: Theme,
+    theme: ResolvedTheme,
     watch: bool,
 ) -> io::Result<()> {
     enable_raw_mode()?;
@@ -523,7 +519,7 @@ fn event_loop<B: Backend>(
 ) -> io::Result<()> {
     let mut focus_refresh_at = None;
     let mut previous_area = None;
-    let mut cell_pixels = None;
+    let mut cell_pixels = CellMetrics::default();
     loop {
         if focus_refresh_at.is_some_and(|deadline| Instant::now() >= deadline) {
             app.needs_full_redraw = true;
@@ -553,9 +549,7 @@ fn event_loop<B: Backend>(
             if previous_area != Some(frame.area()) {
                 app.needs_full_redraw = true;
                 previous_area = Some(frame.area());
-            }
-            if app.needs_full_redraw {
-                cell_pixels = CellPixels::query();
+                cell_pixels = CellMetrics::query(cell_pixels.heading);
             }
             desired = draw(frame, app, cell_pixels);
         })?;
@@ -566,8 +560,13 @@ fn event_loop<B: Backend>(
             if app.needs_full_redraw {
                 app.images.reset_transmissions();
                 app.images.reset_placements(&mut out)?;
-                app.register_active_images(&mut out)?;
                 app.needs_full_redraw = false;
+            }
+            // Resize and upload a heading only when it first becomes visible.
+            for (&id, placement) in &desired {
+                if let Some(image) = app.docs[app.cursor].doc.image(id) {
+                    app.images.register(&mut out, image, placement.max_width)?;
+                }
             }
             app.images.sync(&mut out, &desired)?;
             out.flush()?;
@@ -583,6 +582,7 @@ fn event_loop<B: Backend>(
                 continue;
             }
             if matches!(ev, Event::Resize(_, _)) {
+                previous_area = None;
                 app.needs_full_redraw = true;
                 continue;
             }
@@ -618,7 +618,7 @@ fn event_loop<B: Backend>(
             // doc switch) set `needs_full_redraw` themselves. A blanket
             // full-clear here produces visible flicker at key-autorepeat
             // rates (~30 Hz) because each frame emits `\x1b[2J` + re-uploads
-            // every heading PNG.
+            // the visible PNGs.
         }
     }
 }
@@ -1245,7 +1245,7 @@ fn clipped_spans(
 fn draw(
     frame: &mut ratatui::Frame,
     app: &mut App,
-    cell_pixels: Option<CellPixels>,
+    cell_pixels: CellMetrics,
 ) -> HashMap<u32, kitty::Placement> {
     use ratatui::layout::{Constraint, Direction, Layout};
 
@@ -1312,7 +1312,13 @@ fn draw(
             vl.byte_end,
             current_logical,
         );
-        let rspans = clipped_spans(logical, vl.byte_start, vl.byte_end, &matches, app.theme);
+        let rspans = clipped_spans(
+            logical,
+            vl.byte_start,
+            vl.byte_end,
+            &matches,
+            app.theme.base,
+        );
         rendered.push(RLine::from(rspans));
     }
 
@@ -1351,7 +1357,7 @@ fn draw(
 
     let popup = matches!(app.mode, Mode::Help).then(|| help_popup_rect(chunks[0]));
     if let Some(area) = popup {
-        render_help_popup(frame, area, app.theme);
+        render_help_popup(frame, area, app.theme.base);
     }
 
     render_status_bar(frame, chunks[1], app);
@@ -1504,7 +1510,7 @@ fn render_status_bar(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, ap
     let pct = progress_percent(app);
     let path = active.path.as_str();
 
-    let (bg, fg) = status_colors(app.theme);
+    let (bg, fg) = status_colors(app.theme.base);
     let style = RStyle::default().bg(bg).fg(fg);
 
     let pct_s = format!("{pct}%");
@@ -1700,10 +1706,8 @@ fn desired_image_placements(
         let visible_rows = group.len() as u16;
         row += visible_rows;
         let first = &group[0];
-        let Some(line) = active.doc.lines.get(first.logical_index) else {
-            continue;
-        };
-        let Some((id, height, fit)) = active.viewport.image(line) else {
+        let Some((id, height, fit)) = active.viewport.image(&active.doc, first.logical_index)
+        else {
             continue;
         };
         if active.viewport.width == 0
@@ -1712,7 +1716,11 @@ fn desired_image_placements(
             continue;
         }
         let (scale, crop) = fit.visible_slice(height, first.image_row, visible_rows);
-        let scale = if crop.is_some() && active.viewport.cell_pixels.is_none() {
+        let diagram = matches!(
+            active.doc.lines[first.logical_index].kind,
+            layout::LineKind::Mermaid { .. }
+        );
+        let scale = if diagram && crop.is_some() && active.viewport.cell_pixels.diagram.is_none() {
             Some(crate::render::ImageScale::Rows(visible_rows))
         } else {
             scale
@@ -1722,6 +1730,16 @@ fn desired_image_placements(
             kitty::Placement {
                 col: col_offset,
                 row: vr,
+                max_width: if diagram {
+                    None
+                } else {
+                    active.viewport.heading_width()
+                },
+                offset_y: if first.image_row == 0 {
+                    fit.offset_y
+                } else {
+                    0
+                },
                 scale,
                 crop,
             },
@@ -1792,12 +1810,13 @@ mod renumber_tests {
     use super::*;
     use crate::frontmatter::{MetadataInfo, MetadataKind};
     use crate::layout::{Line, LineKind, RenderedDoc, Span};
+    use crate::render::CellPixels;
 
     fn heading_doc() -> RenderedDoc {
         // Two H1/H2 images with ids 1 and 2 as layout::build would assign,
         // plus matching Span::HeadingImage / LineKind::Heading references.
         let line = |id: u32, level: u8| Line {
-            spans: vec![Span::HeadingImage { id, px_height: 48 }],
+            spans: vec![Span::HeadingImage { id }],
             kind: LineKind::Heading {
                 level,
                 id: Some(id),
@@ -1811,13 +1830,13 @@ mod renumber_tests {
                     id: 1,
                     png: vec![],
                     px_width: 1,
-                    px_height: 1,
+                    px_height: 48,
                 },
                 crate::render::DocumentImage {
                     id: 2,
                     png: vec![],
                     px_width: 1,
-                    px_height: 1,
+                    px_height: 48,
                 },
             ],
             metadata: None,
@@ -1869,10 +1888,10 @@ mod renumber_tests {
             10,
             40,
             Config::default(),
-            Theme::Dark,
+            Theme::Dark.into(),
         );
         let active = app.active_mut();
-        active.viewport.cell_pixels = Some(CellPixels::default());
+        active.viewport.cell_pixels.heading = Some(CellPixels::default());
         active.viewport.ensure_wrap(&active.doc, true, false);
 
         let placements = desired_image_placements(&app, 0, None);
@@ -1881,6 +1900,8 @@ mod renumber_tests {
             kitty::Placement {
                 col: 0,
                 row: 2,
+                max_width: Some(320),
+                offset_y: 0,
                 scale: None,
                 crop: None,
             }
@@ -1890,10 +1911,70 @@ mod renumber_tests {
             kitty::Placement {
                 col: 0,
                 row: 5,
+                max_width: Some(320),
+                offset_y: 0,
                 scale: None,
                 crop: None,
             }
         );
+    }
+
+    #[test]
+    fn paragraph_starts_half_a_cell_below_the_image_across_resize() {
+        let config = Config::default();
+        let mut doc = layout::build("## Start\n\nBody", &config, Theme::Dark.into(), false);
+        // Pin the image height independently of the platform fonts.
+        doc.images[0].px_height = 79;
+        let mut app =
+            App::new_with_initial_doc("doc.md".into(), doc, 8, 60, config, Theme::Dark.into());
+        for (height, offset) in [(39, 18), (40, 21)] {
+            let active = app.active_mut();
+            active.viewport.cell_pixels.heading = Some(CellPixels { width: 16, height });
+            active.viewport.ensure_wrap(&active.doc, false, false);
+            assert_eq!(active.viewport.visual_line_for_logical(2), Some(3));
+            assert_eq!(desired_image_placements(&app, 0, None)[&1].offset_y, offset);
+        }
+
+        // Only the first 19 source pixels fit below Y=21 in a 40 px viewport.
+        let active = app.active_mut();
+        active.viewport.height = 1;
+        active.viewport.ensure_wrap(&active.doc, false, false);
+        let first = desired_image_placements(&app, 0, None)[&1];
+        assert_eq!(first.offset_y, 21);
+        assert_eq!(
+            first.crop,
+            Some(crate::render::SourceRows { y: 0, height: 19 })
+        );
+    }
+
+    #[test]
+    fn third_level_heading_uses_its_top_offset_to_separate_paragraphs() {
+        let config = Config::default();
+        let mut doc = layout::build(
+            "Intro\n\n### Section\n\nBody",
+            &config,
+            Theme::Dark.into(),
+            false,
+        );
+        doc.images[0].px_width = 320;
+        doc.images[0].px_height = 61;
+        let mut app =
+            App::new_with_initial_doc("doc.md".into(), doc, 8, 60, config, Theme::Dark.into());
+
+        // At 40 px the image already starts 39 px below the preceding paragraph.
+        // At 41 px it has no offset, so keep the separator. At half width the
+        // 31 px image starts 29 px down and supplies its own separation again.
+        for (width, height, row, offset, body) in
+            [(60, 40, 1, 39, 4), (60, 41, 2, 0, 4), (10, 40, 1, 29, 3)]
+        {
+            let active = app.active_mut();
+            active.viewport.width = width;
+            active.viewport.cell_pixels.heading = Some(CellPixels { width: 16, height });
+            active.viewport.ensure_wrap(&active.doc, false, false);
+            assert_eq!(active.viewport.visual_line_for_logical(4), Some(body));
+            let heading = desired_image_placements(&app, 0, None)[&1];
+            assert_eq!((heading.row, heading.offset_y), (row, offset));
+        }
     }
 
     fn diagram_doc() -> RenderedDoc {
@@ -1932,7 +2013,7 @@ mod renumber_tests {
             40,
             100,
             Config::default(),
-            Theme::Dark,
+            Theme::Dark.into(),
         );
         // The 800 x 640 diagram fits at the default 8 x 16 cell size.
         // Leave only the last body row available for its first slice.
@@ -1955,7 +2036,7 @@ mod renumber_tests {
             20,
             80,
             Config::default(),
-            Theme::Dark,
+            Theme::Dark.into(),
         );
         for (height, width, toc_open) in [(20, 80, false), (10, 50, true)] {
             app.active_mut().toc_open = toc_open;
@@ -1964,7 +2045,14 @@ mod renumber_tests {
             Terminal::new(backend)
                 .unwrap()
                 .draw(|frame| {
-                    let placements = draw(frame, &mut app, Some(CellPixels::default()));
+                    let placements = draw(
+                        frame,
+                        &mut app,
+                        CellMetrics {
+                            diagram: Some(CellPixels::default()),
+                            heading: None,
+                        },
+                    );
                     assert_eq!(
                         app.active().viewport.total_visual_lines(),
                         usize::from(height)
@@ -1974,6 +2062,8 @@ mod renumber_tests {
                         kitty::Placement {
                             col,
                             row: 0,
+                            max_width: None,
+                            offset_y: 0,
                             scale: Some(crate::render::ImageScale::Rows(height)),
                             crop: None,
                         }
@@ -2000,7 +2090,7 @@ mod renumber_tests {
             15,
             80,
             Config::default(),
-            Theme::Dark,
+            Theme::Dark.into(),
         );
         let active = app.active_mut();
         active.viewport.ensure_wrap(&active.doc, false, false);
@@ -2027,12 +2117,12 @@ fn code_block_uses_foreground_colors_on_the_terminal_background() {
 
     for theme in [Theme::Dark, Theme::Light] {
         let config = Config::default();
-        let doc = layout::build("```rust\nlet n = 42;\n```", &config, theme, false);
-        let mut app = App::new_with_initial_doc("code.md".into(), doc, 3, 20, config, theme);
+        let doc = layout::build("```rust\nlet n = 42;\n```", &config, theme.into(), false);
+        let mut app = App::new_with_initial_doc("code.md".into(), doc, 3, 20, config, theme.into());
         let mut terminal = Terminal::new(TestBackend::new(20, 4)).unwrap();
         terminal
             .draw(|frame| {
-                draw(frame, &mut app, None);
+                draw(frame, &mut app, CellMetrics::default());
             })
             .unwrap();
 

@@ -1,5 +1,5 @@
 //! TUI-side Kitty image lifecycle. Transmits each PNG to the
-//! terminal exactly once (cached by id), and on each frame diffs the
+//! terminal once per layout (cached by id), and on each frame diffs the
 //! desired placement map against the currently-placed state to emit only
 //! the minimum `place`/`delete_placement` commands.
 
@@ -12,6 +12,9 @@ use crate::render;
 pub struct Placement {
     pub col: u16,
     pub row: u16,
+    /// Width available for a heading PNG, in display pixels.
+    pub max_width: Option<u32>,
+    pub offset_y: u32,
     pub scale: Option<render::ImageScale>,
     pub crop: Option<render::SourceRows>,
 }
@@ -24,13 +27,21 @@ pub struct ImageLifecycle {
 }
 
 impl ImageLifecycle {
-    /// Transmit `png` under `id` if not already transmitted. Idempotent.
-    pub fn register<W: Write>(&mut self, w: &mut W, id: u32, png: &[u8]) -> io::Result<()> {
-        if self.transmitted.contains(&id) {
+    /// Transmit each image once per layout, including when scrolling reveals a slice.
+    pub fn register<W: Write>(
+        &mut self,
+        w: &mut W,
+        image: &render::DocumentImage,
+        width: Option<u32>,
+    ) -> io::Result<()> {
+        if self.transmitted.contains(&image.id) {
             return Ok(());
         }
-        render::transmit(w, id, png)?;
-        self.transmitted.insert(id);
+        let png = image
+            .png_at_width(width.unwrap_or(image.px_width))
+            .map_err(io::Error::other)?;
+        render::transmit(w, image.id, &png)?;
+        self.transmitted.insert(image.id);
         Ok(())
     }
 
@@ -65,6 +76,7 @@ impl ImageLifecycle {
                     placement.row,
                     placement.scale,
                     placement.crop,
+                    placement.offset_y,
                 )?;
                 self.placed.insert(id, placement);
             }
@@ -107,13 +119,22 @@ impl ImageLifecycle {
 mod tests {
     use super::*;
 
+    fn image() -> render::DocumentImage {
+        render::DocumentImage {
+            id: 1,
+            png: b"png".to_vec(),
+            px_width: 10,
+            px_height: 10,
+        }
+    }
+
     #[test]
     fn register_is_idempotent() {
         let mut lc = ImageLifecycle::default();
         let mut buf = Vec::new();
-        lc.register(&mut buf, 1, b"payload").unwrap();
+        lc.register(&mut buf, &image(), None).unwrap();
         let first_len = buf.len();
-        lc.register(&mut buf, 1, b"payload").unwrap();
+        lc.register(&mut buf, &image(), None).unwrap();
         assert_eq!(
             buf.len(),
             first_len,
@@ -126,7 +147,7 @@ mod tests {
         let mut lc = ImageLifecycle::default();
         let mut buf = Vec::new();
 
-        lc.register(&mut buf, 1, b"png").unwrap();
+        lc.register(&mut buf, &image(), None).unwrap();
         buf.clear();
 
         // Enter at (5, 10).
@@ -136,6 +157,8 @@ mod tests {
             Placement {
                 col: 5,
                 row: 10,
+                max_width: None,
+                offset_y: 0,
                 scale: None,
                 crop: None,
             },
@@ -178,13 +201,15 @@ mod tests {
     fn cleanup_emits_delete_all() {
         let mut lc = ImageLifecycle::default();
         let mut buf = Vec::new();
-        lc.register(&mut buf, 1, b"png").unwrap();
+        lc.register(&mut buf, &image(), None).unwrap();
         let mut desired = HashMap::new();
         desired.insert(
             1,
             Placement {
                 col: 0,
                 row: 0,
+                max_width: None,
+                offset_y: 0,
                 scale: None,
                 crop: None,
             },

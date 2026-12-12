@@ -192,7 +192,7 @@ mod tests {
         let doc = crate::layout::build(
             "```mermaid\nflowchart LR\nA[Ready & set] --> B[Done]\n```",
             &crate::config::Config::default(),
-            crate::theme::Theme::Dark,
+            crate::theme::Theme::Dark.into(),
             true,
         );
         let matches = find_all("ready & set", &doc);

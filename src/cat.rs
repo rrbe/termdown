@@ -10,7 +10,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::config::Config;
 use crate::frontmatter;
 use crate::layout::{Color, LineKind, RenderedDoc, Span, Style};
-use crate::render::{self, CellPixels, CellSize};
+use crate::render::{self, CellMetrics, CellPixels, CellSize};
 use crate::style::{
     display_width, Colors, BOLD_ON, DIM_ON, ITALIC_OFF, ITALIC_ON, RESET, STRIKETHROUGH_OFF,
     STRIKETHROUGH_ON, UNDERLINE_OFF, UNDERLINE_ON,
@@ -36,6 +36,30 @@ impl<W: Write> CatOutput<W> {
                 }
             }
             self.inner.write_all(b"\n")?;
+        }
+        Ok(())
+    }
+
+    fn heading(
+        &mut self,
+        img: &render::DocumentImage,
+        cols: u16,
+        pixels: Option<CellPixels>,
+        before_paragraph: bool,
+    ) -> image::ImageResult<()> {
+        let width = pixels.unwrap_or_default().width_for(cols);
+        let Some(cell) = pixels else {
+            let scale = (img.px_width > width).then_some(render::ImageScale::Columns(cols));
+            self.line(&render::kitty_display(&img.png, scale, None))?;
+            return Ok(());
+        };
+
+        let png = img.png_at_width(width)?;
+        let fit = cell.heading_fit(img.height_at_width(width), before_paragraph);
+        self.line(&render::kitty_display(&png, None, Some(fit.offset_y)))?;
+        // C=1 leaves the cursor at the placement origin. line() advanced one row.
+        for _ in 1..fit.rows {
+            self.line("")?;
         }
         Ok(())
     }
@@ -104,8 +128,13 @@ pub fn print(doc: &RenderedDoc, screen: CellSize, colors: &Colors, config: &Conf
         }
     }
 
-    for line_index in 0..doc.lines.len() {
-        write_line(&mut out, doc, line_index, is_tty, screen, colors);
+    let pixels = if is_tty && !doc.images.is_empty() {
+        CellMetrics::query(None)
+    } else {
+        CellMetrics::default()
+    };
+    for (line_index, _) in doc.display_lines(pixels.heading, screen.cols) {
+        write_line(&mut out, doc, line_index, is_tty, pixels, screen, colors);
     }
     let _ = out.inner.flush();
 }
@@ -115,13 +144,14 @@ fn write_line<W: Write>(
     doc: &RenderedDoc,
     line_index: usize,
     display_images: bool,
+    pixels: CellMetrics,
     screen: CellSize,
     colors: &Colors,
 ) {
     let line = &doc.lines[line_index];
     let term_width = usize::from(screen.cols);
     match &line.kind {
-        LineKind::Blank => {
+        LineKind::Blank | LineKind::BeforeH3 | LineKind::HeadingGap => {
             let _ = out.line("");
         }
         LineKind::HorizontalRule => {
@@ -129,15 +159,15 @@ fn write_line<W: Write>(
             let _ = out.line(&format!("{DIM_ON}{}{RESET}", "\u{2500}".repeat(width)));
         }
         LineKind::Heading { id, .. } => {
-            if display_images {
-                if let Some(image_id) = id {
-                    if let Some(img) = doc.images.iter().find(|i| i.id == *image_id) {
-                        let pixels = CellPixels::query().unwrap_or_default();
-                        let scale = (img.px_width > pixels.width * u32::from(screen.cols))
-                            .then_some(render::ImageScale::Columns(screen.cols));
-                        let _ = out.line(&render::kitty_display(&img.png, scale));
-                        return;
-                    }
+            if let (true, Some(image_id)) = (display_images, id) {
+                if let Some(img) = doc.image(*image_id) {
+                    let _ = out.heading(
+                        img,
+                        screen.cols,
+                        pixels.heading,
+                        doc.heading_before_paragraph(line_index),
+                    );
+                    return;
                 }
             }
             let text = doc
@@ -151,15 +181,16 @@ fn write_line<W: Write>(
         LineKind::Mermaid {
             id, width, height, ..
         } => {
-            if let Some(img) = doc.images.iter().find(|img| img.id == *id) {
+            if let Some(img) = doc.image(*id) {
                 let area = CellSize {
                     cols: screen.cols,
                     rows: screen.rows.saturating_sub(1),
                 };
-                let fit = CellPixels::query()
+                let fit = pixels
+                    .diagram
                     .unwrap_or_default()
                     .fit(*width, *height, area);
-                let _ = out.line(&render::kitty_display(&img.png, fit.scale));
+                let _ = out.line(&render::kitty_display(&img.png, fit.scale, None));
             }
         }
         LineKind::BlockQuote { depth } => {
@@ -351,6 +382,66 @@ fn color_bg(c: Color) -> String {
 mod tests {
     use super::*;
     use crate::style::{display_width, strip_ansi, BOLD_ON, RESET};
+
+    fn narrow_heading(following: &str) -> String {
+        let theme = crate::theme::Theme::Dark;
+        let colors = Colors::for_theme(theme);
+        let mut doc = crate::layout::build(
+            &format!("## Guide\n\n{following}"),
+            &Config::default(),
+            theme.into(),
+            false,
+        );
+        let img = &mut doc.images[0];
+        // A 2:1 source fits in 80 x 40 px, leaving a half-row gap before a paragraph.
+        img.px_width = 160;
+        img.px_height = 80;
+        img.png.clear();
+        image::RgbaImage::new(160, 80)
+            .write_to(&mut io::Cursor::new(&mut img.png), image::ImageFormat::Png)
+            .unwrap();
+        let mut out = CatOutput {
+            inner: Vec::new(),
+            margin: LEFT_MARGIN,
+            wrap_width: Some(10),
+        };
+        let screen = CellSize { cols: 10, rows: 20 };
+        let pixels = CellMetrics {
+            heading: Some(CellPixels {
+                width: 8,
+                height: 40,
+            }),
+            diagram: None,
+        };
+        for (i, _) in doc.display_lines(pixels.heading, screen.cols) {
+            write_line(&mut out, &doc, i, true, pixels, screen, &colors);
+        }
+        String::from_utf8(out.inner).unwrap()
+    }
+
+    #[test]
+    fn narrow_heading_fits_independently_of_the_following_block() {
+        use base64::Engine;
+        for following in ["Body", "- List", "### Next", "~~~\ncode\n~~~", ""] {
+            let output = narrow_heading(following);
+            let (header, payload) = output.split_once(';').unwrap();
+            let (payload, rest) = payload.split_once("\x1b\\").unwrap();
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(payload)
+                .unwrap();
+            let image = image::load_from_memory(&bytes).unwrap();
+            assert_eq!((image.width(), image.height()), (80, 40));
+            if following == "Body" {
+                assert!(header.contains(",Y=20") && header.contains(",C=1"));
+                assert_eq!(rest, "\n\n  Body\n");
+            } else {
+                assert!(!header.contains(",Y="));
+                if !following.is_empty() {
+                    assert!(rest.starts_with("\n\n  "));
+                }
+            }
+        }
+    }
 
     #[test]
     fn terminal_continuations_preserve_margin_styles_and_graphemes() {
