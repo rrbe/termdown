@@ -2,28 +2,28 @@
 //!
 //! Logical lines are split into width-aware visual lines for display.
 
-use crate::layout::{Line, LineKind, RenderedDoc, Span};
-use crate::render::{CellPixels, CellSize, ImageFit, ImageScale};
+use std::ops::Range;
 
-/// Sentinel `logical_index` for VisualLines that don't map to any `doc.lines`
-/// entry — the metadata block's rows and its trailing blank. Using `usize::MAX`
-/// (no real line ever reaches it) keeps logical→visual lookups used by search
-/// and heading navigation from matching real line 0.
-pub const NO_LOGICAL: usize = usize::MAX;
+use crate::layout::{LineKind, RenderedDoc, Span};
+use crate::render::{CellMetrics, CellSize, ImageFit, ImageScale};
 
-/// A wrapped visual line, pointing back to a logical `Line` and the byte
-/// range of its content that this visual slice covers.
+/// Only text and image rows refer to the document. Text ranges are UTF-8
+/// byte offsets into the same line text searched by SearchState.
 #[derive(Debug, Clone)]
-pub struct VisualLine {
-    pub logical_index: usize,
-    pub byte_start: usize,
-    pub byte_end: usize,
-    /// Row offset inside an image, zero for text.
-    pub image_row: u16,
-    /// Set on rows that visualize the document's frontmatter metadata block.
-    /// `logical_index` is [`NO_LOGICAL`] for these rows — `draw()` consults
-    /// `doc.metadata` instead.
-    pub metadata_row: Option<MetadataVisualRow>,
+pub enum VisualLine {
+    Text { line: usize, bytes: Range<usize> },
+    Image { line: usize, row: u16 },
+    Metadata(MetadataVisualRow),
+    MetadataGap,
+}
+
+impl VisualLine {
+    pub fn logical(&self) -> Option<usize> {
+        match self {
+            Self::Text { line, .. } | Self::Image { line, .. } => Some(*line),
+            Self::Metadata(_) | Self::MetadataGap => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,11 +42,11 @@ pub struct Viewport {
     pub top: usize,
     pub height: u16,
     pub width: u16,
-    pub cell_pixels: Option<CellPixels>,
+    pub cell_pixels: CellMetrics,
     anchor: Option<VisualLine>,
     selected_heading: Option<usize>,
     visual_lines: Vec<VisualLine>,
-    cached_area: Option<(CellSize, Option<CellPixels>)>,
+    cached_area: Option<(CellSize, CellMetrics)>,
     cache_metadata_expanded: bool,
     cache_metadata_shown: bool,
 }
@@ -57,7 +57,7 @@ impl Viewport {
             top: 0,
             height,
             width,
-            cell_pixels: None,
+            cell_pixels: CellMetrics::default(),
             anchor: None,
             selected_heading: None,
             visual_lines: Vec::new(),
@@ -74,27 +74,23 @@ impl Viewport {
         }
     }
 
-    pub fn diagram_fit(&self, width: u32, height: u32) -> ImageFit {
-        self.cell_pixels
-            .unwrap_or_default()
-            .fit(width, height, self.area())
-    }
-
-    pub fn image(&self, line: &Line) -> Option<(u32, u32, ImageFit)> {
-        match line.kind {
-            LineKind::Mermaid {
-                id, width, height, ..
-            } => Some((id, height, self.diagram_fit(width, height))),
-            LineKind::Heading { level, .. } => {
-                let [Span::HeadingImage { id, px_height }] = line.spans.as_slice() else {
-                    return None;
-                };
-                let fit = if let Some(cell) = self.cell_pixels {
-                    ImageFit {
-                        rows: px_height.div_ceil(cell.height) as u16,
-                        source_pixels_per_row: f64::from(cell.height),
-                        scale: None,
-                    }
+    pub fn image(&self, doc: &RenderedDoc, index: usize) -> Option<(usize, u32, ImageFit)> {
+        match doc.lines[index].kind {
+            LineKind::BodyImage { image, .. } => {
+                let img = &doc.images[image];
+                let fit = self
+                    .cell_pixels
+                    .body_fit(img.px_width, img.px_height, self.area());
+                Some((image, img.px_height, fit))
+            }
+            LineKind::Heading {
+                level,
+                image: Some(image),
+            } => {
+                let img = &doc.images[image];
+                let height = img.px_height;
+                let fit = if let Some(cell) = self.cell_pixels.heading {
+                    cell.heading_fit(img, self.width, doc.heading_before_paragraph(index))
                 } else {
                     let rows = match level {
                         1 => 6,
@@ -102,12 +98,14 @@ impl Viewport {
                         _ => 3,
                     };
                     ImageFit {
+                        offset_y: 0,
                         rows,
-                        source_pixels_per_row: f64::from(*px_height) / f64::from(rows),
+                        source_pixels_per_row: f64::from(height) / f64::from(rows),
                         scale: Some(ImageScale::Rows(rows)),
                     }
                 };
-                Some((*id, *px_height, fit))
+
+                Some((image, height, fit))
             }
             _ => None,
         }
@@ -125,25 +123,29 @@ impl Viewport {
         {
             return;
         }
-        let mut lines = Vec::new();
+
+        let mut lines = Vec::with_capacity(doc.lines.len());
         if show_metadata {
             if let Some(meta) = &doc.metadata {
-                lines.extend(metadata_visual_lines(meta, expanded));
+                metadata_visual_lines(&mut lines, meta, expanded);
             }
         }
         let metadata_rows = lines.len();
-        lines.extend(wrap_all(&doc.lines, self));
+        self.wrap_all(doc, &mut lines);
         self.visual_lines = lines;
         self.cached_area = Some((area, self.cell_pixels));
         self.cache_metadata_expanded = expanded;
         self.cache_metadata_shown = show_metadata;
         let top = match &self.anchor {
-            Some(row) if row.logical_index == NO_LOGICAL => {
+            Some(VisualLine::Metadata(_) | VisualLine::MetadataGap) => {
                 self.top.min(metadata_rows.saturating_sub(1))
             }
-            Some(row) => self
-                .row_at(row.logical_index, row.byte_start, row.image_row)
-                .unwrap_or(self.top),
+            Some(VisualLine::Text { line, bytes }) => {
+                self.row_at(*line, bytes.start, 0).unwrap_or(self.top)
+            }
+            Some(VisualLine::Image { line, row }) => {
+                self.row_at(*line, 0, *row).unwrap_or(self.top)
+            }
             None => 0,
         };
         let target = self
@@ -177,7 +179,7 @@ impl Viewport {
         }
     }
 
-    /// Keep a diagram fully visible on at least one page as we scroll past it.
+    /// Keep a body image fully visible on at least one page as we scroll past it.
     pub fn scroll_page(&mut self, doc: &RenderedDoc, delta: i32) {
         let before = self.top;
         self.scroll_by(delta);
@@ -186,22 +188,16 @@ impl Viewport {
         } else {
             self.visible().last()
         };
-        let Some(edge) = edge else {
+
+        let Some(VisualLine::Image { line, .. }) = edge else {
             return;
         };
-        let logical = edge.logical_index;
-        let Some(Line {
-            kind: LineKind::Mermaid { width, height, .. },
-            ..
-        }) = doc.lines.get(logical)
-        else {
+        if !matches!(doc.lines[*line].kind, LineKind::BodyImage { .. }) {
             return;
-        };
-        let start = self
-            .visual_line_for_logical(logical)
-            .expect("diagram at viewport edge has a visual row");
-        let rows = usize::from(self.diagram_fit(*width, *height).rows);
-        let earliest_top = (start + rows).saturating_sub(usize::from(self.height));
+        }
+        let range = self.rows_for_line(*line);
+        let start = range.start;
+        let earliest_top = range.end.saturating_sub(usize::from(self.height));
 
         if delta > 0 && before < earliest_top && self.top > start {
             self.set_top(start);
@@ -219,32 +215,82 @@ impl Viewport {
         self.visual_lines.len()
     }
 
-    /// Find the first `VisualLine` index whose logical_index matches the
-    /// given logical line (the first visual row of that logical).
+    // Metadata precedes all logical lines. Hidden separators leave gaps in
+    // the indices, but rows belonging to a logical line are always contiguous.
+    fn rows_for_line(&self, logical: usize) -> Range<usize> {
+        let start = self
+            .visual_lines
+            .partition_point(|row| row.logical() < Some(logical));
+        let count =
+            self.visual_lines[start..].partition_point(|row| row.logical() == Some(logical));
+        start..start + count
+    }
+
     pub fn visual_line_for_logical(&self, logical: usize) -> Option<usize> {
-        self.visual_lines
-            .iter()
-            .position(|vl| vl.logical_index == logical)
+        self.rows_for_line(logical).next()
     }
 
-    pub fn row_at(&self, logical: usize, byte: usize, image_row: u16) -> Option<usize> {
-        let first = self.visual_line_for_logical(logical)?;
-        let offset = self.visual_lines[first + 1..]
-            .iter()
-            .take_while(|row| {
-                row.logical_index == logical && row.byte_start <= byte && row.image_row <= image_row
-            })
-            .count();
-        Some(first + offset)
+    fn row_at(&self, logical: usize, byte: usize, image_row: u16) -> Option<usize> {
+        let rows = self.rows_for_line(logical);
+        if rows.is_empty() {
+            return None;
+        }
+        let count = self.visual_lines[rows.clone()].partition_point(|row| match row {
+            VisualLine::Text { bytes, .. } => bytes.start <= byte,
+            VisualLine::Image { row, .. } => *row <= image_row,
+            _ => false,
+        });
+        Some(rows.start + count - 1)
     }
 
-    /// Logical index of the line currently at the top of the viewport, or
-    /// `None` when that row is a metadata/sentinel row ([`NO_LOGICAL`]).
+    pub fn center_on_match(&mut self, logical: usize, byte: usize) {
+        if let Some(row) = self.row_at(logical, byte, 0) {
+            let height = usize::from(self.height);
+            let mut offset = height / 3;
+            if matches!(self.visual_lines[row], VisualLine::Image { .. }) {
+                offset = offset.min(height.saturating_sub(self.rows_for_line(logical).len()));
+            }
+            self.set_top(row.saturating_sub(offset));
+        }
+    }
+
     pub fn top_logical(&self) -> Option<usize> {
-        self.visual_lines
-            .get(self.top)
-            .map(|vl| vl.logical_index)
-            .filter(|&l| l != NO_LOGICAL)
+        self.visual_lines.get(self.top)?.logical()
+    }
+
+    /// A wrapped link appears once. An image link is selectable whenever
+    /// any part of the image is on screen, including a cropped slice.
+    pub fn visible_links(&self, doc: &RenderedDoc) -> Vec<(String, String)> {
+        let mut links = Vec::new();
+        for group in self.visible().chunk_by(|a, b| a.logical() == b.logical()) {
+            let Some(line) = group[0].logical() else {
+                continue;
+            };
+            let visible = match (&group[0], &group[group.len() - 1]) {
+                (VisualLine::Text { bytes: first, .. }, VisualLine::Text { bytes: last, .. }) => {
+                    Some(first.start..last.end)
+                }
+                _ => None,
+            };
+            let mut start = 0;
+            for spans in doc.lines[line].spans.chunk_by(Span::same_link) {
+                let end = start + spans.iter().map(|s| s.content().len()).sum::<usize>();
+                if let Span::Link { url, .. } = &spans[0] {
+                    if visible.as_ref().is_none_or(|bytes| {
+                        if start == end {
+                            (bytes.start..=bytes.end).contains(&start)
+                        } else {
+                            start < bytes.end && end > bytes.start
+                        }
+                    }) {
+                        let label = spans.iter().map(Span::content).collect();
+                        links.push((label, url.to_string()));
+                    }
+                }
+                start = end;
+            }
+        }
+        links
     }
 
     pub fn heading_position(&self) -> Option<usize> {
@@ -260,180 +306,78 @@ impl Viewport {
 
     pub fn jump_to_next_heading(&mut self, doc: &RenderedDoc) {
         let current = self.heading_position();
-        if let Some(h) = doc
+        let next = doc
             .headings
-            .iter()
-            .find(|h| current.is_none_or(|line| h.line_index > line))
-        {
-            self.jump_to_heading(h.line_index);
+            .partition_point(|h| Some(h.line_index) <= current);
+        if let Some(heading) = doc.headings.get(next) {
+            self.jump_to_heading(heading.line_index);
         }
     }
 
     pub fn jump_to_prev_heading(&mut self, doc: &RenderedDoc) {
         let current = self.heading_position();
-        if let Some(h) = doc
+        let end = doc
             .headings
-            .iter()
-            .rev()
-            .find(|h| current.is_some_and(|line| h.line_index < line))
-        {
-            self.jump_to_heading(h.line_index);
+            .partition_point(|h| Some(h.line_index) < current);
+        if let Some(heading) = doc.headings[..end].last() {
+            self.jump_to_heading(heading.line_index);
         }
     }
-}
 
-/// Build the VisualLines that visualize a document's frontmatter at the top
-/// of the viewport. One row when folded, top-border + N-field + bottom-border
-/// when expanded. When the heuristic produced no pairs, expanded still emits
-/// a single field row carrying the fallback string.
-fn metadata_visual_lines(
-    meta: &crate::frontmatter::MetadataInfo,
-    expanded: bool,
-) -> Vec<VisualLine> {
-    // All metadata rows carry the sentinel logical index — they don't map to
-    // any `doc.lines` entry. See [`NO_LOGICAL`].
-    let row = |metadata_row: Option<MetadataVisualRow>| VisualLine {
-        logical_index: NO_LOGICAL,
-        byte_start: 0,
-        byte_end: 0,
-        image_row: 0,
-        metadata_row,
-    };
+    fn wrap_all(&self, doc: &RenderedDoc, out: &mut Vec<VisualLine>) {
+        use unicode_segmentation::UnicodeSegmentation;
+        use unicode_width::UnicodeWidthStr;
 
-    let mut out = Vec::new();
-    if !expanded {
-        out.push(row(Some(MetadataVisualRow::Folded)));
-    } else {
-        let row_count = if meta.has_pairs() {
-            meta.pairs.len()
-        } else {
-            1
-        };
-        out.reserve(row_count + 2);
-        out.push(row(Some(MetadataVisualRow::ExpandedTop)));
-        for i in 0..row_count {
-            out.push(row(Some(MetadataVisualRow::ExpandedField(i))));
-        }
-        out.push(row(Some(MetadataVisualRow::ExpandedBottom)));
-    }
-    out.push(row(None));
-    out
-}
-
-fn wrap_all(lines: &[Line], viewport: &Viewport) -> Vec<VisualLine> {
-    use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
-
-    let max = usize::from(viewport.width);
-
-    let mut out = Vec::with_capacity(lines.len());
-    for (li, line) in lines.iter().enumerate() {
-        // Reserve the same row count used by the graphics placements.
-        if let Some((_, _, fit)) = viewport.image(line) {
-            for image_row in 0..fit.rows {
-                out.push(VisualLine {
-                    logical_index: li,
-                    byte_start: 0,
-                    byte_end: 0,
-                    image_row,
-                    metadata_row: None,
-                });
-            }
-            continue;
-        }
-        match line.kind {
-            LineKind::Blank
-            | LineKind::Heading { .. }
-            | LineKind::HorizontalRule
-            | LineKind::Table => {
-                out.push(VisualLine {
-                    logical_index: li,
-                    byte_start: 0,
-                    byte_end: line_byte_len(line),
-                    image_row: 0,
-                    metadata_row: None,
-                });
+        let width = usize::from(self.width);
+        for (line, logical) in doc.display_lines(self.cell_pixels.heading, self.width) {
+            if let Some((_, _, fit)) = self.image(doc, line) {
+                out.extend((0..fit.rows).map(|row| VisualLine::Image { line, row }));
                 continue;
             }
-            _ => {}
-        }
-
-        // Flatten text content for wrapping. Link content is treated as plain
-        // text; HeadingImage contributes nothing.
-        let text: String = line
-            .spans
-            .iter()
-            .filter_map(|s| match s {
-                crate::layout::Span::Text { content, .. }
-                | crate::layout::Span::Link { content, .. } => Some(content.as_str()),
-                crate::layout::Span::HeadingImage { .. } => None,
-            })
-            .collect::<Vec<_>>()
-            .join("");
-
-        if max == 0 || UnicodeWidthStr::width(text.as_str()) <= max {
-            out.push(VisualLine {
-                logical_index: li,
-                byte_start: 0,
-                byte_end: text.len(),
-                image_row: 0,
-                metadata_row: None,
-            });
-            continue;
-        }
-
-        // Width-aware break: accumulate per-char display width, break when
-        // next char would exceed `max`. Break at character boundaries (no
-        // word-wrap awareness in v1 — simplest correct behavior).
-        let mut byte_start = 0usize;
-        let mut cur_width = 0usize;
-        let mut cur_byte = 0usize;
-        for (i, ch) in text.char_indices() {
-            let cw = UnicodeWidthChar::width(ch).unwrap_or(0);
-            if cur_width + cw > max && cur_byte > byte_start {
-                out.push(VisualLine {
-                    logical_index: li,
-                    byte_start,
-                    byte_end: cur_byte,
-                    image_row: 0,
-                    metadata_row: None,
-                });
-                byte_start = cur_byte;
-                cur_width = 0;
+            let text = logical.text();
+            let mut start = 0;
+            if width > 0
+                && !matches!(logical.kind, LineKind::Heading { .. } | LineKind::Table)
+                && text.width() > width
+            {
+                let mut used = 0;
+                for (i, glyph) in text.grapheme_indices(true) {
+                    let cells = glyph.width();
+                    if used + cells > width && i > start {
+                        out.push(VisualLine::Text {
+                            line,
+                            bytes: start..i,
+                        });
+                        start = i;
+                        used = 0;
+                    }
+                    used += cells;
+                }
             }
-            cur_byte = i + ch.len_utf8();
-            cur_width += cw;
-        }
-        // Flush tail.
-        if byte_start < text.len() {
-            out.push(VisualLine {
-                logical_index: li,
-                byte_start,
-                byte_end: text.len(),
-                image_row: 0,
-                metadata_row: None,
-            });
-        } else if text.is_empty() {
-            // Empty logical line (e.g. a `Body` with no content) — emit one empty visual.
-            out.push(VisualLine {
-                logical_index: li,
-                byte_start: 0,
-                byte_end: 0,
-                image_row: 0,
-                metadata_row: None,
+            out.push(VisualLine::Text {
+                line,
+                bytes: start..text.len(),
             });
         }
     }
-    out
 }
 
-fn line_byte_len(line: &Line) -> usize {
-    line.spans
-        .iter()
-        .map(|s| match s {
-            Span::Text { content, .. } | Span::Link { content, .. } => content.len(),
-            Span::HeadingImage { .. } => 0,
-        })
-        .sum()
+fn metadata_visual_lines(
+    out: &mut Vec<VisualLine>,
+    meta: &crate::frontmatter::MetadataInfo,
+    expanded: bool,
+) {
+    use VisualLine::Metadata;
+    if expanded {
+        out.push(Metadata(MetadataVisualRow::ExpandedTop));
+        for index in 0..meta.pairs.len().max(1) {
+            out.push(Metadata(MetadataVisualRow::ExpandedField(index)));
+        }
+        out.push(Metadata(MetadataVisualRow::ExpandedBottom));
+    } else {
+        out.push(Metadata(MetadataVisualRow::Folded));
+    }
+    out.push(VisualLine::MetadataGap);
 }
 
 #[cfg(test)]
@@ -457,6 +401,26 @@ mod tests {
             images: vec![],
             metadata: None,
         }
+    }
+
+    #[test]
+    fn wrapped_link_labels_are_selected_once_and_only_when_visible() {
+        let doc = crate::layout::build(
+            "[ab**cd**ef](x.md)[**gh**](x.md)",
+            &crate::config::Config::default(),
+            crate::theme::Theme::Dark.into(),
+            false,
+            None,
+        );
+        let mut view = Viewport::new(2, 3);
+        view.ensure_wrap(&doc, false, false);
+        let first = ("abcdef".to_owned(), "x.md".to_owned());
+        assert_eq!(view.visible_links(&doc), std::slice::from_ref(&first));
+        view.scroll_by(1);
+        assert_eq!(
+            view.visible_links(&doc),
+            [first, ("gh".to_owned(), "x.md".to_owned())]
+        );
     }
 
     #[test]
@@ -533,12 +497,10 @@ mod tests {
         let headings = vec![
             HeadingEntry {
                 level: 1,
-                text: "A".into(),
                 line_index: 3,
             },
             HeadingEntry {
                 level: 1,
-                text: "B".into(),
                 line_index: 7,
             },
         ];
@@ -583,12 +545,10 @@ mod tests {
         let headings = vec![
             HeadingEntry {
                 level: 1,
-                text: "A".into(),
                 line_index: 0,
             },
             HeadingEntry {
                 level: 1,
-                text: "B".into(),
                 line_index: 3,
             },
         ];
@@ -607,10 +567,10 @@ mod tests {
 
         // Two metadata visual rows precede the body.
         assert!(matches!(
-            vp.visual_lines[0].metadata_row,
-            Some(MetadataVisualRow::Folded)
+            vp.visual_lines[0],
+            VisualLine::Metadata(MetadataVisualRow::Folded)
         ));
-        assert_eq!(vp.visual_lines[0].logical_index, NO_LOGICAL);
+        assert_eq!(vp.visual_lines[0].logical(), None);
 
         // From the metadata top row, "next heading" finds the first heading
         // (logical 0), which sits at visual row 2.
@@ -621,7 +581,7 @@ mod tests {
         vp.jump_to_next_heading(&doc);
         assert_eq!(vp.top, 4);
 
-        // Prev from a metadata/sentinel top row is a no-op (nothing above).
+        // Prev from a metadata top row is a no-op (nothing above).
         vp.set_top(0);
         vp.jump_to_prev_heading(&doc);
         assert_eq!(vp.top, 0);
@@ -641,7 +601,6 @@ mod tests {
             .collect();
         let headings = vec![HeadingEntry {
             level: 1,
-            text: "A".into(),
             line_index: 2,
         }];
         let doc = RenderedDoc {

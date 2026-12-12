@@ -26,6 +26,10 @@ fn size(rows: u16, cols: u16, cell_height: u16) -> PtySize {
 
 impl Terminal {
     fn open(markdown: &str, size: PtySize) -> Self {
+        Self::open_in(markdown, size, "kitty")
+    }
+
+    fn open_in(markdown: &str, size: PtySize, program: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(directory.path().join("doc.md"), markdown).unwrap();
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_termdown"));
@@ -33,7 +37,7 @@ impl Terminal {
         command.cwd(directory.path());
         command.env("XDG_CONFIG_HOME", directory.path());
         command.env("TERM", "xterm-kitty");
-        command.env("TERM_PROGRAM", "kitty");
+        command.env("TERM_PROGRAM", program);
         command.env_remove("TMUX");
         command.env_remove("STY");
 
@@ -83,10 +87,19 @@ impl Terminal {
             let next = self.output.recv_timeout(remaining).unwrap_or_else(|e| {
                 panic!("{condition}: {e}\n{}", self.parser.screen().contents())
             });
-            let start = self.bytes.len().saturating_sub(3);
+            let start = self.bytes.len();
             self.bytes.extend_from_slice(&next);
-            if self.bytes[start..].windows(4).any(|s| s == b"\x1b[6n") {
-                self.send(b"\x1b[1;1R");
+            for (request, reply) in [
+                (b"\x1b[6n".as_slice(), b"\x1b[1;1R".as_slice()),
+                // Ghostty, 57 x 21 cells in a padded 984 x 844 pixel window.
+                (b"\x1b[16t", b"\x1b[6;39;17t"),
+            ] {
+                if self.bytes[start.saturating_sub(request.len() - 1)..]
+                    .windows(request.len())
+                    .any(|s| s == request)
+                {
+                    self.send(reply);
+                }
             }
             self.parser.process(&next);
             assert!(
@@ -228,26 +241,95 @@ fn heading_page() -> String {
 }
 
 #[test]
+fn link_selection_skips_folded_and_expanded_metadata() {
+    let mut term = Terminal::open(
+        "---\ntitle: Guide\n---\n\n[One](one.md) [**Two**](two.md)",
+        size(12, 72, 16),
+    );
+    term.send(b"\r");
+    term.wait("links below folded metadata", |t| {
+        t.row(11).contains("[1]One  [2]Two")
+    });
+    term.send(b"\x1b");
+    term.wait("closed link menu", |t| !t.row(11).contains("[1]One"));
+    term.send(b"m\r");
+    term.wait("links below expanded metadata", |t| {
+        t.row(0).contains("metadata") && t.row(11).contains("[1]One  [2]Two")
+    });
+}
+
+#[test]
+fn search_can_jump_to_a_heading_rendered_as_an_image() {
+    let body = "text\n\n".repeat(16) + "## Use `pnpm`\n\nFound body";
+    let mut term = Terminal::open(&body, size(12, 64, 16));
+    term.send(b"/Use pnpm\r");
+    term.wait("rendered heading and following paragraph", |t| {
+        t.row(10) == "Found body" && String::from_utf8_lossy(&t.bytes).contains("\x1b_Ga=p,")
+    });
+}
+
+#[test]
+fn linked_document_resolves_images_relative_to_its_own_directory() {
+    let mut term = Terminal::open("[Album](photos/album.md)", size(12, 40, 16));
+    let dir = term._directory.path().join("photos");
+    std::fs::create_dir(&dir).unwrap();
+    image::RgbImage::new(640, 160)
+        .save(dir.join("blue sky.png"))
+        .unwrap();
+    std::fs::write(
+        dir.join("album.md"),
+        "before[![Sky][photo]](../doc.md)after\n\none\n\ntwo\n\nthree\n\nfour\n\n[photo]: blue%20sky.png",
+    )
+    .unwrap();
+    term.send(b"\r");
+    term.wait("image between paragraphs in the linked document", |t| {
+        let output = String::from_utf8_lossy(&t.bytes);
+        output.contains("\x1b_Gf=100,a=t,")
+            && output.contains("\x1b[2;1H\x1b_Ga=p,i=1,p=1,C=1,q=2,c=40;")
+            && t.row(0) == "before"
+            && t.row(6) == "after"
+    });
+    term.send(b"jj");
+    term.wait("first row of the image scrolled off screen", |t| {
+        t.row(4) == "after"
+    });
+    term.send(b"\r");
+    term.wait("follow the clipped image link", |t| t.row(0) == "Album");
+}
+
+#[test]
 fn scrolling_clips_and_restores_the_heading_image() {
     let mut term = Terminal::open(&heading_page(), size(24, 64, 12));
+    let prefix = "\x1b[1;1H\x1b_Ga=p,i=1,p=1";
     term.wait("initial image", |t| {
-        String::from_utf8_lossy(&t.bytes).contains("a=p,i=1,p=1")
+        String::from_utf8_lossy(&t.bytes)
+            .split_once(prefix)
+            .is_some_and(|(_, rest)| rest.contains("\x1b\\"))
     });
+    let initial = String::from_utf8_lossy(&term.bytes);
+    let (_, placement) = initial.split_once(prefix).unwrap();
+    let (options, _) = placement.split_once(';').unwrap();
+    // Font metrics vary by platform. The first cell includes the placement offset.
+    let offset = options
+        .split(',')
+        .find_map(|part| part.strip_prefix("Y="))
+        .map(|v| v.parse::<u32>().unwrap())
+        .unwrap_or(0);
+    let crop = format!(",y={},", 12 - offset);
+    let restored = format!("{prefix}{options};");
     term.bytes.clear();
     term.send(b"\x1b[B");
     term.wait("image cropped by one cell at row one", |t| {
         String::from_utf8_lossy(&t.bytes)
             .split("\x1b\\")
             .any(|packet| {
-                packet.contains("\x1b[1;1H\x1b_Ga=p,i=1,p=1") && packet.contains(",y=12,")
+                packet.contains(prefix) && packet.contains(&crop) && !packet.contains(",Y=")
             })
     });
     term.bytes.clear();
     term.send(b"\x1b[A");
     term.wait("whole image restored at row one", |t| {
-        String::from_utf8_lossy(&t.bytes)
-            .split("\x1b\\")
-            .any(|packet| packet.contains("\x1b[1;1H\x1b_Ga=p,i=1,p=1") && !packet.contains(",y="))
+        String::from_utf8_lossy(&t.bytes).contains(&restored)
     });
 }
 
@@ -285,4 +367,65 @@ fn resized_heading_reserves_the_same_rows_as_a_fresh_open() {
             && !t.parser.screen().hide_cursor()
             && t.parser.screen().cursor_position() == (23, 4)
     });
+}
+
+#[test]
+fn headings_fit_the_body_when_contents_opens_and_closes() {
+    use base64::Engine;
+
+    let mut term = Terminal::open(
+        "## A long heading that must shrink to fit the available space\n\nBody",
+        size(18, 80, 20),
+    );
+    for (keys, width) in [("", 640u32), ("t", 400), ("t", 640)] {
+        if !keys.is_empty() {
+            term.bytes.clear();
+            term.send(keys.as_bytes());
+        }
+        term.wait("heading placed", |t| {
+            String::from_utf8_lossy(&t.bytes).contains("a=p,i=1,p=1")
+        });
+        let output = String::from_utf8_lossy(&term.bytes);
+        let (_, upload) = output.split_once("a=t,i=1,").unwrap();
+        let (_, payload) = upload.split_once(';').unwrap();
+        let header = base64::engine::general_purpose::STANDARD
+            .decode(&payload[..32])
+            .unwrap();
+        assert_eq!(&header[16..20], &width.to_be_bytes());
+        let height = u32::from_be_bytes(header[20..24].try_into().unwrap());
+        let row = (0..17)
+            .find(|&row| term.row(row).ends_with("Body"))
+            .unwrap();
+        assert_eq!(u32::from(row), (height + 10).div_ceil(20));
+    }
+}
+
+#[test]
+fn padded_ghostty_window_uses_the_reported_cell_size() {
+    let placement = |term: &mut Terminal| {
+        term.wait("heading placed", |t| {
+            String::from_utf8_lossy(&t.bytes)
+                .split_once("a=p,i=1,p=1")
+                .is_some_and(|(_, opts)| opts.contains(';'))
+        });
+        let output = String::from_utf8_lossy(&term.bytes);
+        let (_, options) = output.split_once("a=p,i=1,p=1").unwrap();
+        options.split_once(';').unwrap().0.to_owned()
+    };
+    let doc = "## Start\n\nBody";
+    let mut screen = size(21, 57, 39);
+    screen.pixel_width = 969;
+    let reference = placement(&mut Terminal::open(doc, screen));
+    screen.pixel_width = 984;
+    screen.pixel_height = 844;
+    let mut term = Terminal::open_in(doc, screen, "ghostty");
+    assert_eq!(placement(&mut term), reference);
+
+    // Resizing with the same font should leave input to the event loop.
+    term.bytes.clear();
+    screen.cols = 55;
+    screen.pixel_width = 950;
+    term.resize(screen);
+    assert_eq!(placement(&mut term), reference);
+    assert!(!String::from_utf8_lossy(&term.bytes).contains("\x1b[16t"));
 }

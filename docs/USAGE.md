@@ -11,7 +11,7 @@ termdown [OPTIONS] [FILE]
 
 | Option | Description |
 |---|---|
-| `FILE` | Markdown file to render. Use `-` or omit to read from stdin (always cat mode). |
+| `FILE` | Markdown file to render. Use `-` or omit to read from stdin (cat mode by default). |
 | `--cat` | Force non-interactive cat-style output (pipe-friendly). |
 | `--render` | Read Markdown from stdin and force text-only ANSI output for editor integrations. Requires `--width`. |
 | `--width <columns>` | Positive output width for `--render`. |
@@ -35,7 +35,7 @@ termdown README.md
 # Force plain cat-style output (non-interactive, pipe-friendly)
 termdown --cat README.md
 
-# Pipe from stdin (always cat-style — TUI needs a real file)
+# Pipe from stdin (cat mode by default)
 cat notes.md | termdown
 
 # Render unsaved editor content at an explicit width (no Kitty images)

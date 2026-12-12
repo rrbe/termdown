@@ -137,9 +137,9 @@
 
   [1m6. Images[0m
 
-  [38;5;240m│  [3;38;5;250mRoadmap feature — [38;5;213m[48;5;236m TODO.md [0m 中"图片支持"。当前 termdown[0m
-  [38;5;240m│  [3;38;5;250m渲染图片的能力还不完整，本节[0m
-  [38;5;240m│  [3;38;5;250m既是覆盖目标也是回归 fixture。[0m
+  Local screenshot with a path relative to this document:
+
+  [2m[🖼 Termdown preview](../docs/screenshots/termdown_render_en_tui_demo.png)[0m
 
   Local image (does not exist on disk — exercises the broken-path branch):
 
@@ -267,6 +267,9 @@
   第二层项目，这一项里写一段非常长的中英混排正文，用来验证在嵌套列表内部软换行后续行是否能够正确缩进到列表项内容的起始列，而不是退到列表标记本身的位置
   — this nested item should wrap with its continuation lines aligned to the
   start of the item text, not to the bullet marker.
+        • 再嵌一层 / Deeper nest with another long line that should preserve
+  the deeper indent across wrapping. This continuation should be indented even
+  further to the right than the previous item's continuation lines.
 
   [1m11.3 Long line in a blockquote[0m
 

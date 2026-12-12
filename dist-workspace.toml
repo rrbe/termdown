@@ -7,6 +7,8 @@ members = ["cargo:."]
 cargo-dist-version = "0.32.0"
 # CI backends to support
 ci = "github"
+# Run the PR plan in ci.yml so it uses the same path filters as the tests.
+pr-run-mode = "skip"
 # The installers to generate for each app
 installers = ["shell", "powershell"]
 # Target platforms to build apps for (Rust target-triple syntax)
@@ -19,3 +21,6 @@ hosting = "github"
 install-updater = false
 # Extra step(s) injected into the build job before `dist build`
 github-build-setup = "../build-setup.yml"
+
+[dist.github-custom-runners]
+aarch64-apple-darwin = "macos-15"

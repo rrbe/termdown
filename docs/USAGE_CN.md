@@ -11,9 +11,9 @@ termdown [选项] [文件]
 
 | 选项 | 说明 |
 |---|---|
-| `文件` | 要渲染的 Markdown 文件。用 `-` 或省略则从 stdin 读取（始终是 cat 模式）。 |
+| `文件` | 要渲染的 Markdown 文件。用 `-` 或省略则从 stdin 读取（默认是 cat 模式）。 |
 | `--cat` | 强制使用非交互的 cat 风格输出（管道友好）。 |
-| `--render` | 从 stdin 读取 Markdown，为编辑器集成强制输出纯文本 ANSI；必须同时传入 `--width`。 |
+| `--render` | 从 stdin 读取 Markdown，按 `--width` 指定的宽度向编辑器输出 ANSI 文本。 |
 | `--width <列数>` | `--render` 使用的正整数输出宽度。 |
 | `--theme <auto\|dark\|light>` | 配色主题。默认 `auto`，通过 OSC 11 检测终端背景色。 |
 | `--no-bell` | 关闭到顶/到底的终端提示铃（也可在配置中设 `bell = false`）。 |
@@ -34,7 +34,7 @@ termdown README.md
 # 强制使用 cat 风格的纯输出（非交互、管道友好）
 termdown --cat README.md
 
-# 从 stdin 管道输入（始终是 cat 模式 —— TUI 需要真实文件）
+# 从 stdin 管道输入（默认是 cat 模式 —— TUI 需要真实文件）
 cat notes.md | termdown
 
 # 按明确宽度渲染编辑器中的未保存内容（不生成 Kitty 图片）
