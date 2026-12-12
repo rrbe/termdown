@@ -1,4 +1,4 @@
-.PHONY: help fmt fmt-check lint test build build-release check all coverage coverage-html coverage-lcov large-fixture
+.PHONY: help fmt fmt-check lint test build build-release dist-plan check all coverage coverage-html coverage-lcov large-fixture
 
 CARGO ?= cargo
 
@@ -10,6 +10,7 @@ help:
 	@echo "  test       - cargo test"
 	@echo "  build      - cargo build --all-targets"
 	@echo "  build-release - cargo build --release"
+	@echo "  dist-plan  - check the release workflow and preview artifacts"
 	@echo "  check      - fmt-check + lint + test (run before pushing)"
 	@echo "  all        - fmt + check + build"
 	@echo "  coverage      - test coverage summary in the terminal (cargo-llvm-cov)"
@@ -34,6 +35,9 @@ build:
 
 build-release:
 	$(CARGO) build --release
+
+dist-plan:
+	dist plan
 
 check: fmt-check lint test
 
