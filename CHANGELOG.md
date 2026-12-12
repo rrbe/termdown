@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.0] - 2026-12-12
+
+### Added
+- The TUI and `--cat` display local PNG, JPEG, GIF, and WebP images referenced
+  by Markdown or HTML `<img>` tags in supported terminals. Relative paths
+  resolve from the document's directory. Animated images show the first frame.
+
+### Changed
+- Rendering headings uses less memory by sharing font data and loading the
+  emoji font on demand.
+
+### Fixed
+- Long headings fit the reading area, and spacing below headings stays
+  consistent across terminal cell sizes.
+- In auto mode, H2 and H3 colors adapt to the terminal background for better
+  contrast.
+
 ## [0.8.1] - 2026-12-02
 
 ### Fixed
@@ -177,6 +194,7 @@ First release published to [crates.io](https://crates.io/crates/termdown).
 Initial release: direct-output Markdown renderer with H1–H3 headings
 rasterized to PNG and painted via the Kitty graphics protocol.
 
+[0.9.0]: https://github.com/rrbe/termdown/releases/tag/v0.9.0
 [0.8.0]: https://github.com/rrbe/termdown/releases/tag/v0.8.0
 [0.7.0]: https://github.com/rrbe/termdown/releases/tag/v0.7.0
 [0.6.1]: https://github.com/rrbe/termdown/releases/tag/v0.6.1
