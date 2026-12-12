@@ -6,7 +6,10 @@
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 
+use super::document::DocEntry;
 use crate::render;
+use crossterm::event::{self, Event};
+use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Placement {
@@ -25,19 +28,38 @@ pub struct ImageLifecycle {
 }
 
 impl ImageLifecycle {
-    /// Transmit each image once per layout, including when scrolling reveals a slice.
-    pub fn register<W: Write>(
+    /// Upload only visible images, after any terminal clear or automatic resize.
+    pub(super) fn present<W: Write>(
         &mut self,
         w: &mut W,
+        entry: &DocEntry,
+        desired: &HashMap<u32, Placement>,
+        cleared: bool,
+    ) -> io::Result<()> {
+        if cleared {
+            self.reset_transmissions();
+            self.reset_placements(w)?;
+        }
+        for (&id, placement) in desired {
+            self.register(w, id, entry.image(id), placement.scale)?;
+        }
+        self.sync(w, desired)
+    }
+
+    /// Transmit each image once per layout, including when scrolling reveals a slice.
+    fn register<W: Write>(
+        &mut self,
+        w: &mut W,
+        id: u32,
         image: &render::DocumentImage,
         scale: Option<render::ImageScale>,
     ) -> io::Result<()> {
-        if self.transmitted.contains(&image.id) {
+        if self.transmitted.contains(&id) {
             return Ok(());
         }
         let png = image.png_for(scale).map_err(io::Error::other)?;
-        render::transmit(w, image.id, &png)?;
-        self.transmitted.insert(image.id);
+        render::kitty::transmit(w, id, &png)?;
+        self.transmitted.insert(id);
         Ok(())
     }
 
@@ -45,11 +67,7 @@ impl ImageLifecycle {
     ///
     /// Each image uses its globally-unique id as its placement id, so placing
     /// it again at a new position moves the existing placement.
-    pub fn sync<W: Write>(
-        &mut self,
-        w: &mut W,
-        desired: &HashMap<u32, Placement>,
-    ) -> io::Result<()> {
+    fn sync<W: Write>(&mut self, w: &mut W, desired: &HashMap<u32, Placement>) -> io::Result<()> {
         // 1. Delete placements that are no longer desired (entirely off-screen).
         let to_remove: Vec<u32> = self
             .placed
@@ -58,14 +76,14 @@ impl ImageLifecycle {
             .copied()
             .collect();
         for id in to_remove {
-            render::delete_placement(w, id)?;
+            render::kitty::delete_placement(w, id)?;
             self.placed.remove(&id);
         }
 
         // 2. Place new ids, or re-place moved ids.
         for (&id, &placement) in desired {
             if self.placed.get(&id) != Some(&placement) {
-                render::place(
+                render::kitty::place(
                     w,
                     id,
                     placement.col,
@@ -84,7 +102,7 @@ impl ImageLifecycle {
     /// Delete every placement + cached image data this client created.
     /// Clears our tracking. Called on TUI exit.
     pub fn cleanup<W: Write>(&mut self, w: &mut W) -> io::Result<()> {
-        render::delete_all_for_client(w)?;
+        render::kitty::delete_all_for_client(w)?;
         self.placed.clear();
         self.transmitted.clear();
         Ok(())
@@ -95,9 +113,9 @@ impl ImageLifecycle {
     /// the next `sync` treats every desired image as new and emits a fresh
     /// place command. Used after `terminal.clear()` to force all images to
     /// re-render from scratch while avoiding an expensive PNG retransmit.
-    pub fn reset_placements<W: Write>(&mut self, w: &mut W) -> io::Result<()> {
+    fn reset_placements<W: Write>(&mut self, w: &mut W) -> io::Result<()> {
         for &id in self.placed.keys() {
-            render::delete_placement(w, id)?;
+            render::kitty::delete_placement(w, id)?;
         }
         self.placed.clear();
         Ok(())
@@ -106,8 +124,65 @@ impl ImageLifecycle {
     /// Forget which ids have been transmitted, so the next `register` call on
     /// each id re-uploads its PNG data. Used when we suspect the terminal has
     /// evicted cached image data (e.g. after `\x1b[2J`).
-    pub fn reset_transmissions(&mut self) {
+    fn reset_transmissions(&mut self) {
         self.transmitted.clear();
+    }
+}
+
+const KITTY_PREFIX_TIMEOUT: Duration = Duration::from_millis(50);
+const KITTY_PAYLOAD_TIMEOUT: Duration = Duration::from_millis(250);
+
+pub(super) enum KittyResponseState {
+    Idle,
+    Prefix(Instant),
+    Payload(Instant),
+}
+
+impl KittyResponseState {
+    /// iTerm2 ignores Kitty's `q=2` and writes `ESC_G...ESC\` responses to
+    /// stdin. Crossterm 0.28 exposes that APC as Alt+_, G, payload, Alt+\ key
+    /// events; consume the sequence before `G` reaches the jump-to-end binding.
+    pub(super) fn consume(&mut self, event: &Event, now: Instant) -> bool {
+        let Event::Key(key) = event else {
+            return false;
+        };
+        let alt_char = |ch| {
+            key.code == event::KeyCode::Char(ch) && key.modifiers.contains(event::KeyModifiers::ALT)
+        };
+        let expired = match self {
+            Self::Prefix(started) => {
+                now.saturating_duration_since(*started) >= KITTY_PREFIX_TIMEOUT
+            }
+            Self::Payload(started) => {
+                now.saturating_duration_since(*started) >= KITTY_PAYLOAD_TIMEOUT
+            }
+            Self::Idle => false,
+        };
+        if expired {
+            *self = Self::Idle;
+        }
+
+        match self {
+            Self::Idle if alt_char('_') => {
+                *self = Self::Prefix(now);
+                true
+            }
+            Self::Prefix(_) if key.code == event::KeyCode::Char('G') => {
+                *self = Self::Payload(now);
+                true
+            }
+            Self::Prefix(_) => {
+                *self = Self::Idle;
+                false
+            }
+            Self::Payload(_) => {
+                if alt_char('\\') || key.code == event::KeyCode::Char('\\') {
+                    *self = Self::Idle;
+                }
+                true
+            }
+            Self::Idle => false,
+        }
     }
 }
 
@@ -117,8 +192,7 @@ mod tests {
 
     fn image() -> render::DocumentImage {
         render::DocumentImage {
-            id: 1,
-            png: b"png".to_vec(),
+            png: b"png".to_vec().into(),
             px_width: 10,
             px_height: 10,
         }
@@ -128,9 +202,9 @@ mod tests {
     fn register_is_idempotent() {
         let mut lc = ImageLifecycle::default();
         let mut buf = Vec::new();
-        lc.register(&mut buf, &image(), None).unwrap();
+        lc.register(&mut buf, 1, &image(), None).unwrap();
         let first_len = buf.len();
-        lc.register(&mut buf, &image(), None).unwrap();
+        lc.register(&mut buf, 1, &image(), None).unwrap();
         assert_eq!(
             buf.len(),
             first_len,
@@ -143,7 +217,7 @@ mod tests {
         let mut lc = ImageLifecycle::default();
         let mut buf = Vec::new();
 
-        lc.register(&mut buf, &image(), None).unwrap();
+        lc.register(&mut buf, 1, &image(), None).unwrap();
         buf.clear();
 
         // Enter at (5, 10).
@@ -196,7 +270,7 @@ mod tests {
     fn cleanup_emits_delete_all() {
         let mut lc = ImageLifecycle::default();
         let mut buf = Vec::new();
-        lc.register(&mut buf, &image(), None).unwrap();
+        lc.register(&mut buf, 1, &image(), None).unwrap();
         let mut desired = HashMap::new();
         desired.insert(
             1,
@@ -216,5 +290,39 @@ mod tests {
         assert!(s.contains("a=d,d=A"));
         assert!(lc.placed.is_empty());
         assert!(lc.transmitted.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod kitty_response_tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+    fn key(ch: char, modifiers: KeyModifiers) -> Event {
+        Event::Key(KeyEvent::new(KeyCode::Char(ch), modifiers))
+    }
+
+    #[test]
+    fn consumes_iterm2_kitty_response_without_eating_real_keys() {
+        let mut state = KittyResponseState::Idle;
+        let now = Instant::now();
+
+        assert!(state.consume(&key('_', KeyModifiers::ALT), now));
+        assert!(state.consume(&key('G', KeyModifiers::SHIFT), now));
+        for ch in "i=1,p=1;OK".chars() {
+            assert!(state.consume(&key(ch, KeyModifiers::NONE), now));
+        }
+        assert!(state.consume(&key('\\', KeyModifiers::ALT), now));
+        assert!(!state.consume(&key('G', KeyModifiers::SHIFT), now));
+
+        assert!(state.consume(&key('_', KeyModifiers::ALT), now));
+        assert!(!state.consume(&key('j', KeyModifiers::NONE), now));
+
+        assert!(state.consume(&key('_', KeyModifiers::ALT), now));
+        assert!(!state.consume(&key('G', KeyModifiers::SHIFT), now + KITTY_PREFIX_TIMEOUT));
+
+        assert!(state.consume(&key('_', KeyModifiers::ALT), now));
+        assert!(state.consume(&key('G', KeyModifiers::SHIFT), now));
+        assert!(!state.consume(&key('q', KeyModifiers::NONE), now + KITTY_PAYLOAD_TIMEOUT));
     }
 }

@@ -6,6 +6,7 @@ mod layout;
 mod mermaid;
 mod render;
 mod style;
+mod terminal;
 mod theme;
 mod tui;
 
@@ -59,8 +60,6 @@ fn main() {
     let cat_flag = args.iter().any(|a| a == "--cat");
     let no_bell_flag = args.iter().any(|a| a == "--no-bell");
     let watch_flag = args.iter().any(|a| a == "--watch" || a == "-w");
-
-    let graphics_supported = supports_kitty_graphics();
 
     let mut config = config::load();
     if no_bell_flag {
@@ -122,7 +121,7 @@ fn main() {
     if want_tui {
         let path = file_arg.expect("want_tui implies a file path");
         let watch = config.watch.unwrap_or(false);
-        tui::run(&path, &config, theme, watch, graphics_supported);
+        tui::run(&path, &config, theme, watch);
         return;
     }
 
@@ -150,7 +149,7 @@ fn main() {
         &md,
         &config,
         theme,
-        graphics_supported && output_is_tty,
+        output_is_tty && terminal::supports_kitty_graphics(),
         file_arg.as_deref().map(std::path::Path::new),
     );
 
@@ -160,8 +159,8 @@ fn main() {
     // we don't trip Ghostty's Secure Keyboard Entry auto-enable heuristic,
     // which treats `~ECHO` as a password prompt.
     #[cfg(unix)]
-    let saved_termios = if output_is_tty && !doc.images.is_empty() && is_iterm2() {
-        disable_echo()
+    let saved_termios = if output_is_tty && !doc.images.is_empty() && terminal::is_iterm2() {
+        terminal::disable_echo()
     } else {
         None
     };
@@ -170,111 +169,11 @@ fn main() {
     #[cfg(unix)]
     {
         if let Some(saved) = saved_termios {
-            render::drain_iterm2_acks();
-            restore_termios(&saved);
+            terminal::drain_iterm2_acks();
+            terminal::restore_termios(&saved);
         } else {
-            render::flush_input(libc::STDIN_FILENO);
+            terminal::flush_input(libc::STDIN_FILENO);
         }
-    }
-}
-
-fn supports_kitty_graphics() -> bool {
-    let term_program = std::env::var("TERM_PROGRAM")
-        .unwrap_or_default()
-        .to_lowercase();
-    let term = std::env::var("TERM").unwrap_or_default().to_lowercase();
-
-    // Multiplexer panes can inherit terminal markers from the outer session.
-    if term_program == "tmux"
-        || term.starts_with("tmux")
-        || term.starts_with("screen")
-        || std::env::var_os("TMUX").is_some()
-        || std::env::var_os("STY").is_some()
-    {
-        return false;
-    }
-
-    term_program == "ghostty"
-        || term_program == "kitty"
-        || term_program == "wezterm"
-        || term_program == "iterm.app"
-        || term.contains("kitty")
-        || term.contains("ghostty")
-        || std::env::var("KITTY_WINDOW_ID").is_ok()
-}
-
-// ─── UNIX Terminal State ────────────────────────────────────────────────────
-
-fn is_iterm2() -> bool {
-    std::env::var("TERM_PROGRAM")
-        .map(|v| v.eq_ignore_ascii_case("iTerm.app"))
-        .unwrap_or(false)
-}
-
-/// Query the controlling terminal even with piped stdin. Stop at the reply
-/// terminator so a following keystroke stays available to the TUI.
-#[cfg(unix)]
-fn query_terminal(request: &[u8], terminators: &[u8]) -> Vec<u8> {
-    use std::io::Write;
-    use std::os::fd::AsRawFd;
-
-    let mut response = Vec::new();
-    let Ok(mut tty) = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/tty")
-    else {
-        return response;
-    };
-    let fd = tty.as_raw_fd();
-    let mut saved = unsafe { std::mem::zeroed() };
-    if unsafe { libc::tcgetattr(fd, &mut saved) } != 0 {
-        return response;
-    }
-    let mut raw = saved;
-    raw.c_lflag &= !(libc::ICANON | libc::ECHO);
-    raw.c_cc[libc::VMIN] = 0;
-    raw.c_cc[libc::VTIME] = 1; // 100 ms inter-byte timeout
-    if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw) } != 0 {
-        return response;
-    }
-
-    if tty.write_all(request).is_ok() {
-        let start = std::time::Instant::now();
-        let mut byte = [0];
-        while start.elapsed() < std::time::Duration::from_millis(200)
-            && tty.read(&mut byte).ok() == Some(1)
-        {
-            response.push(byte[0]);
-            if terminators.contains(&byte[0]) {
-                break;
-            }
-        }
-    }
-    unsafe { libc::tcsetattr(fd, libc::TCSANOW, &saved) };
-    response
-}
-
-#[cfg(unix)]
-fn disable_echo() -> Option<libc::termios> {
-    // The terminal displaying the images receives the ACKs even with piped stdin.
-    // SAFETY: stdout is a TTY and termios is initialized by tcgetattr.
-    unsafe {
-        let mut termios: libc::termios = std::mem::zeroed();
-        if libc::tcgetattr(libc::STDOUT_FILENO, &mut termios) != 0 {
-            return None;
-        }
-        let saved = termios;
-        termios.c_lflag &= !libc::ECHO;
-        (libc::tcsetattr(libc::STDOUT_FILENO, libc::TCSANOW, &termios) == 0).then_some(saved)
-    }
-}
-
-#[cfg(unix)]
-fn restore_termios(saved: &libc::termios) {
-    // SAFETY: restoring previously saved termios state.
-    unsafe {
-        libc::tcsetattr(libc::STDOUT_FILENO, libc::TCSANOW, saved);
     }
 }
 

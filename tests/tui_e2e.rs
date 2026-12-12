@@ -241,6 +241,34 @@ fn heading_page() -> String {
 }
 
 #[test]
+fn link_selection_skips_folded_and_expanded_metadata() {
+    let mut term = Terminal::open(
+        "---\ntitle: Guide\n---\n\n[One](one.md) [**Two**](two.md)",
+        size(12, 72, 16),
+    );
+    term.send(b"\r");
+    term.wait("links below folded metadata", |t| {
+        t.row(11).contains("[1]One  [2]Two")
+    });
+    term.send(b"\x1b");
+    term.wait("closed link menu", |t| !t.row(11).contains("[1]One"));
+    term.send(b"m\r");
+    term.wait("links below expanded metadata", |t| {
+        t.row(0).contains("metadata") && t.row(11).contains("[1]One  [2]Two")
+    });
+}
+
+#[test]
+fn search_can_jump_to_a_heading_rendered_as_an_image() {
+    let body = "text\n\n".repeat(16) + "## Use `pnpm`\n\nFound body";
+    let mut term = Terminal::open(&body, size(12, 64, 16));
+    term.send(b"/Use pnpm\r");
+    term.wait("rendered heading and following paragraph", |t| {
+        t.row(10) == "Found body" && String::from_utf8_lossy(&t.bytes).contains("\x1b_Ga=p,")
+    });
+}
+
+#[test]
 fn linked_document_resolves_images_relative_to_its_own_directory() {
     let mut term = Terminal::open("[Album](photos/album.md)", size(12, 40, 16));
     let dir = term._directory.path().join("photos");
@@ -250,7 +278,7 @@ fn linked_document_resolves_images_relative_to_its_own_directory() {
         .unwrap();
     std::fs::write(
         dir.join("album.md"),
-        "before[![Sky][photo]](../doc.md)after\n\n[photo]: blue%20sky.png",
+        "before[![Sky][photo]](../doc.md)after\n\none\n\ntwo\n\nthree\n\nfour\n\n[photo]: blue%20sky.png",
     )
     .unwrap();
     term.send(b"\r");
@@ -261,8 +289,12 @@ fn linked_document_resolves_images_relative_to_its_own_directory() {
             && t.row(0) == "before"
             && t.row(6) == "after"
     });
+    term.send(b"jj");
+    term.wait("first row of the image scrolled off screen", |t| {
+        t.row(4) == "after"
+    });
     term.send(b"\r");
-    term.wait("follow the image link", |t| t.row(0) == "Album");
+    term.wait("follow the clipped image link", |t| t.row(0) == "Album");
 }
 
 #[test]
