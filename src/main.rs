@@ -145,6 +145,14 @@ fn main() {
     let screen = render::CellSize { cols, rows };
 
     let colors = crate::style::Colors::for_theme(theme.base);
+    let output_is_tty = io::stdout().is_tty();
+    let doc = layout::build(
+        &md,
+        &config,
+        theme,
+        graphics_supported && output_is_tty,
+        file_arg.as_deref().map(std::path::Path::new),
+    );
 
     // iTerm2 ignores the Kitty `q=2` response-suppression flag and sends OK
     // ACKs anyway; disable ECHO there so they don't leak to the screen. Other
@@ -152,14 +160,11 @@ fn main() {
     // we don't trip Ghostty's Secure Keyboard Entry auto-enable heuristic,
     // which treats `~ECHO` as a password prompt.
     #[cfg(unix)]
-    let saved_termios = is_iterm2().then(disable_echo);
-
-    let doc = layout::build(
-        &md,
-        &config,
-        theme,
-        graphics_supported && io::stdout().is_tty(),
-    );
+    let saved_termios = if output_is_tty && !doc.images.is_empty() && is_iterm2() {
+        disable_echo()
+    } else {
+        None
+    };
     cat::print(&doc, screen, &colors, &config);
 
     #[cfg(unix)]
@@ -168,7 +173,7 @@ fn main() {
             render::drain_iterm2_acks();
             restore_termios(&saved);
         } else {
-            render::flush_stdin();
+            render::flush_input(libc::STDIN_FILENO);
         }
     }
 }
@@ -251,15 +256,17 @@ fn query_terminal(request: &[u8], terminators: &[u8]) -> Vec<u8> {
 }
 
 #[cfg(unix)]
-fn disable_echo() -> libc::termios {
-    // SAFETY: tcgetattr/tcsetattr are standard POSIX calls on valid fd.
+fn disable_echo() -> Option<libc::termios> {
+    // The terminal displaying the images receives the ACKs even with piped stdin.
+    // SAFETY: stdout is a TTY and termios is initialized by tcgetattr.
     unsafe {
         let mut termios: libc::termios = std::mem::zeroed();
-        libc::tcgetattr(libc::STDIN_FILENO, &mut termios);
+        if libc::tcgetattr(libc::STDOUT_FILENO, &mut termios) != 0 {
+            return None;
+        }
         let saved = termios;
         termios.c_lflag &= !libc::ECHO;
-        libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &termios);
-        saved
+        (libc::tcsetattr(libc::STDOUT_FILENO, libc::TCSANOW, &termios) == 0).then_some(saved)
     }
 }
 
@@ -267,7 +274,7 @@ fn disable_echo() -> libc::termios {
 fn restore_termios(saved: &libc::termios) {
     // SAFETY: restoring previously saved termios state.
     unsafe {
-        libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, saved);
+        libc::tcsetattr(libc::STDOUT_FILENO, libc::TCSANOW, saved);
     }
 }
 

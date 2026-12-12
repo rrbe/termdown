@@ -47,15 +47,15 @@ impl<W: Write> CatOutput<W> {
         pixels: Option<CellPixels>,
         before_paragraph: bool,
     ) -> image::ImageResult<()> {
-        let width = pixels.unwrap_or_default().width_for(cols);
         let Some(cell) = pixels else {
+            let width = CellPixels::default().width_for(cols);
             let scale = (img.px_width > width).then_some(render::ImageScale::Columns(cols));
             self.line(&render::kitty_display(&img.png, scale, None))?;
             return Ok(());
         };
 
-        let png = img.png_at_width(width)?;
-        let fit = cell.heading_fit(img.height_at_width(width), before_paragraph);
+        let fit = cell.heading_fit(img, cols, before_paragraph);
+        let png = img.png_for(fit.scale)?;
         self.line(&render::kitty_display(&png, None, Some(fit.offset_y)))?;
         // C=1 leaves the cursor at the placement origin. line() advanced one row.
         for _ in 1..fit.rows {
@@ -178,7 +178,7 @@ fn write_line<W: Write>(
                 .unwrap_or_else(|| render_spans_plain(&line.spans));
             let _ = out.line(&format!("{BOLD_ON}{text}{RESET}"));
         }
-        LineKind::Mermaid {
+        LineKind::BodyImage {
             id, width, height, ..
         } => {
             if let Some(img) = doc.image(*id) {
@@ -186,11 +186,10 @@ fn write_line<W: Write>(
                     cols: screen.cols,
                     rows: screen.rows.saturating_sub(1),
                 };
-                let fit = pixels
-                    .diagram
-                    .unwrap_or_default()
-                    .fit(*width, *height, area);
-                let _ = out.line(&render::kitty_display(&img.png, fit.scale, None));
+                let fit = pixels.body_fit(*width, *height, area);
+                if let Ok(png) = img.png_for(fit.scale) {
+                    let _ = out.line(&render::kitty_display(&png, fit.scale, None));
+                }
             }
         }
         LineKind::BlockQuote { depth } => {
@@ -391,6 +390,7 @@ mod tests {
             &Config::default(),
             theme.into(),
             false,
+            None,
         );
         let img = &mut doc.images[0];
         // A 2:1 source fits in 80 x 40 px, leaving a half-row gap before a paragraph.
@@ -411,7 +411,7 @@ mod tests {
                 width: 8,
                 height: 40,
             }),
-            diagram: None,
+            ..CellMetrics::default()
         };
         for (i, _) in doc.display_lines(pixels.heading, screen.cols) {
             write_line(&mut out, &doc, i, true, pixels, screen, &colors);

@@ -78,7 +78,7 @@ pub fn find_all(query: &str, doc: &RenderedDoc) -> Vec<MatchPos> {
 }
 
 fn line_text(line: &Line) -> Cow<'_, str> {
-    if let LineKind::Mermaid { labels, .. } = &line.kind {
+    if let LineKind::BodyImage { labels, .. } = &line.kind {
         return Cow::Borrowed(labels);
     }
     let mut s = String::new();
@@ -194,12 +194,13 @@ mod tests {
             &crate::config::Config::default(),
             crate::theme::Theme::Dark.into(),
             true,
+            None,
         );
         let matches = find_all("ready & set", &doc);
         assert_eq!(matches.len(), 1);
         assert!(matches!(
             doc.lines[matches[0].line_index].kind,
-            LineKind::Mermaid { .. }
+            LineKind::BodyImage { .. }
         ));
     }
 

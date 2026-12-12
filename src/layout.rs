@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::LazyLock;
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
@@ -53,8 +54,7 @@ impl RenderedDoc {
         };
         self.heading_before_paragraph(index)
             && self.image(id).is_some_and(|img| {
-                let height = img.height_at_width(cell.width_for(cols));
-                cell.heading_fit(height, true).offset_y >= cell.height.div_ceil(2)
+                cell.heading_fit(img, cols, true).offset_y >= cell.height.div_ceil(2)
             })
     }
 
@@ -72,6 +72,20 @@ pub struct Line {
     pub kind: LineKind,
 }
 
+impl Line {
+    fn image(image: &DocumentImage, labels: String) -> Self {
+        Self {
+            spans: Vec::new(),
+            kind: LineKind::BodyImage {
+                id: image.id,
+                width: image.px_width,
+                height: image.px_height,
+                labels,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LineKind {
     Body,
@@ -82,7 +96,7 @@ pub enum LineKind {
     CodeBlock {
         lang: Option<String>,
     },
-    Mermaid {
+    BodyImage {
         id: u32,
         width: u32,
         height: u32,
@@ -149,7 +163,15 @@ struct ListState {
     counter: u64,
 }
 
-pub fn build(md: &str, config: &Config, theme: ResolvedTheme, render_mermaid: bool) -> RenderedDoc {
+pub fn build(
+    md: &str,
+    config: &Config,
+    theme: ResolvedTheme,
+    render_images: bool,
+    source_path: Option<&Path>,
+) -> RenderedDoc {
+    let image_dir =
+        render_images.then(|| source_path.and_then(Path::parent).unwrap_or(Path::new(".")));
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_STRIKETHROUGH);
     opts.insert(Options::ENABLE_TABLES);
@@ -184,9 +206,7 @@ pub fn build(md: &str, config: &Config, theme: ResolvedTheme, render_mermaid: bo
     let mut table_rows: Vec<Vec<Vec<Span>>> = Vec::new();
     let mut current_row: Vec<Vec<Span>> = Vec::new();
     let mut in_table_header = false;
-    let mut image_url: Option<String> = None;
-    let mut in_html_block = false;
-    let mut html_block_lines: Vec<String> = Vec::new();
+    let mut in_table = false;
     let mut in_item = false;
     let mut in_metadata_block: Option<pulldown_cmark::MetadataBlockKind> = None;
     let mut metadata_raw = String::new();
@@ -204,6 +224,56 @@ pub fn build(md: &str, config: &Config, theme: ResolvedTheme, render_mermaid: bo
     }
 
     while let Some(event) = parser.next() {
+        let paragraph_kind = || {
+            if quote_depth > 0 {
+                LineKind::BlockQuote { depth: quote_depth }
+            } else if in_item {
+                LineKind::ListItem {
+                    depth: list_stack.len() as u8,
+                }
+            } else {
+                LineKind::Body
+            }
+        };
+        let image = match &event {
+            Event::Start(Tag::Image { dest_url, .. }) => Some(ImageSource {
+                src: dest_url.to_string(),
+                alt: image_alt(&mut parser),
+            }),
+            Event::InlineHtml(tag) => html_images(tag).next().map(|(_, image)| image),
+            _ => None,
+        };
+        if let Some(image) = image {
+            if heading_level > 0 {
+                heading_text.push_str(&image.alt);
+                continue;
+            }
+            flush_text(&mut text_buf, &mut spans, &style);
+            if let Some(mut line) = image.render(image_dir.filter(|_| !in_table), &mut images) {
+                if spans.is_empty() {
+                    push_block_gap(&mut lines);
+                } else {
+                    lines.push(Line {
+                        spans: std::mem::take(&mut spans),
+                        kind: paragraph_kind(),
+                    });
+                }
+                if let Some(url) = pending_link_url.take() {
+                    line.spans.push(Span::Link {
+                        content: image.alt,
+                        url,
+                        style: style.clone(),
+                    });
+                }
+                lines.push(line);
+            } else if pending_link_url.is_some() {
+                text_buf.push_str(&image.placeholder());
+            } else {
+                spans.push(dim_text(image.placeholder()));
+            }
+            continue;
+        }
+
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
                 let gap = lines.len();
@@ -267,14 +337,7 @@ pub fn build(md: &str, config: &Config, theme: ResolvedTheme, render_mermaid: bo
             }
             Event::End(TagEnd::Paragraph) => {
                 flush_text(&mut text_buf, &mut spans, &style);
-                let kind = if quote_depth > 0 {
-                    LineKind::BlockQuote { depth: quote_depth }
-                } else if in_item {
-                    let depth = list_stack.len() as u8;
-                    LineKind::ListItem { depth }
-                } else {
-                    LineKind::Body
-                };
+                let kind = paragraph_kind();
                 if !spans.is_empty() {
                     if matches!(kind, LineKind::Body) {
                         paragraph_end = Some(lines.len() + 1);
@@ -447,24 +510,16 @@ pub fn build(md: &str, config: &Config, theme: ResolvedTheme, render_mermaid: bo
                     }
                 }
                 let language = lang.as_deref().and_then(|s| s.split_whitespace().next());
-                if render_mermaid && language == Some("mermaid") {
+                if render_images && language == Some("mermaid") {
                     if let Some(diagram) = crate::mermaid::render(&source, theme.base) {
-                        let id = images.len() as u32 + 1;
-                        images.push(DocumentImage {
-                            id,
+                        let image = DocumentImage {
+                            id: images.len() as u32 + 1,
                             png: diagram.png,
                             px_width: diagram.width,
                             px_height: diagram.height,
-                        });
-                        lines.push(Line {
-                            spans: Vec::new(),
-                            kind: LineKind::Mermaid {
-                                id,
-                                width: diagram.width,
-                                height: diagram.height,
-                                labels: diagram.labels,
-                            },
-                        });
+                        };
+                        lines.push(Line::image(&image, diagram.labels));
+                        images.push(image);
                         continue;
                     }
                 }
@@ -483,10 +538,12 @@ pub fn build(md: &str, config: &Config, theme: ResolvedTheme, render_mermaid: bo
             // Tables
             Event::Start(Tag::Table(..)) => {
                 push_block_gap(&mut lines);
+                in_table = true;
                 table_rows.clear();
                 in_table_header = false;
             }
             Event::End(TagEnd::Table) => {
+                in_table = false;
                 emit_table(&mut lines, &table_rows);
                 table_rows.clear();
             }
@@ -520,30 +577,6 @@ pub fn build(md: &str, config: &Config, theme: ResolvedTheme, render_mermaid: bo
                 current_row.push(std::mem::take(&mut spans));
             }
 
-            // Images
-            Event::Start(Tag::Image { dest_url, .. }) => {
-                flush_text(&mut text_buf, &mut spans, &style);
-                image_url = Some(dest_url.to_string());
-            }
-            Event::End(TagEnd::Image) => {
-                flush_text(&mut text_buf, &mut spans, &style);
-                let alt = spans_plain_text_inline(&spans);
-                spans.clear();
-                let url = image_url.take().unwrap_or_default();
-                let content = format!("[\u{1f5bc} {alt}]({url})");
-                let dim_style = Style {
-                    dim: true,
-                    ..Style::default()
-                };
-                lines.push(Line {
-                    spans: vec![Span::Text {
-                        content,
-                        style: dim_style,
-                    }],
-                    kind: LineKind::Body,
-                });
-            }
-
             // Task list marker: replace the bullet that Start(Item) seeded with
             // the task-box marker, following glow's style.
             Event::TaskListMarker(checked) => {
@@ -554,55 +587,30 @@ pub fn build(md: &str, config: &Config, theme: ResolvedTheme, render_mermaid: bo
                 }
             }
 
-            // HTML block — buffer lines, strip comments, then emit each non-empty
-            // line as a dim Body line.
             Event::Start(Tag::HtmlBlock) => {
                 push_block_gap(&mut lines);
-                in_html_block = true;
-                html_block_lines.clear();
-            }
-            Event::End(TagEnd::HtmlBlock) => {
-                let joined = html_block_lines.join("\n");
-                let stripped = strip_html_comments(&joined);
-                let dim_style = Style {
-                    dim: true,
-                    ..Style::default()
-                };
-                for line in stripped.lines().filter(|l| !l.trim().is_empty()) {
-                    lines.push(Line {
-                        spans: vec![Span::Text {
-                            content: line.to_string(),
-                            style: dim_style.clone(),
-                        }],
-                        kind: LineKind::Body,
-                    });
-                }
-                in_html_block = false;
-                html_block_lines.clear();
-            }
-            Event::Html(s) => {
-                if in_html_block {
-                    for line in s.lines() {
-                        html_block_lines.push(line.to_string());
-                    }
-                } else {
-                    // Orphan block-ish HTML outside an HtmlBlock tag pair.
-                    // Treat like the legacy renderer and emit dim Body lines.
-                    let dim_style = Style {
-                        dim: true,
-                        ..Style::default()
-                    };
-                    for line in s.lines() {
-                        lines.push(Line {
-                            spans: vec![Span::Text {
-                                content: line.to_string(),
-                                style: dim_style.clone(),
-                            }],
-                            kind: LineKind::Body,
-                        });
+                let mut html = String::new();
+                for event in parser.by_ref() {
+                    match event {
+                        Event::Html(text) => html.push_str(&text),
+                        Event::End(TagEnd::HtmlBlock) => break,
+                        _ => {}
                     }
                 }
+                let html = strip_html_comments(&html);
+                let mut start = 0;
+                for (range, image) in html_images(&html) {
+                    push_html_text(&mut lines, &html[start..range.start]);
+                    if let Some(line) = image.render(image_dir, &mut images) {
+                        lines.push(line);
+                    } else {
+                        push_html_text(&mut lines, &image.placeholder());
+                    }
+                    start = range.end;
+                }
+                push_html_text(&mut lines, &html[start..]);
             }
+            Event::Html(text) => push_html_text(&mut lines, &text),
 
             // Inline HTML — interpret the common formatting tags (<b>, <i>, <u>,
             // <s>/<del>/<strike>, <code>/<kbd>), handle `<br/>` / `<hr/>`, and
@@ -613,18 +621,10 @@ pub fn build(md: &str, config: &Config, theme: ResolvedTheme, render_mermaid: bo
                     if name.eq_ignore_ascii_case("br") {
                         // Flush what we have as its own line in the current block.
                         flush_text(&mut text_buf, &mut spans, &style);
-                        let kind = if quote_depth > 0 {
-                            LineKind::BlockQuote { depth: quote_depth }
-                        } else if in_item {
-                            let depth = list_stack.len() as u8;
-                            LineKind::ListItem { depth }
-                        } else {
-                            LineKind::Body
-                        };
                         if !spans.is_empty() {
                             lines.push(Line {
                                 spans: std::mem::take(&mut spans),
-                                kind,
+                                kind: paragraph_kind(),
                             });
                         }
                     } else if name.eq_ignore_ascii_case("hr") {
@@ -666,18 +666,10 @@ pub fn build(md: &str, config: &Config, theme: ResolvedTheme, render_mermaid: bo
                     heading_text.push(' ');
                 } else {
                     flush_text(&mut text_buf, &mut spans, &style);
-                    let kind = if quote_depth > 0 {
-                        LineKind::BlockQuote { depth: quote_depth }
-                    } else if in_item {
-                        let depth = list_stack.len() as u8;
-                        LineKind::ListItem { depth }
-                    } else {
-                        LineKind::Body
-                    };
                     if !spans.is_empty() {
                         lines.push(Line {
                             spans: std::mem::take(&mut spans),
-                            kind,
+                            kind: paragraph_kind(),
                         });
                     }
                     // If we're inside a list item, indent the continuation so
@@ -700,7 +692,7 @@ pub fn build(md: &str, config: &Config, theme: ResolvedTheme, render_mermaid: bo
         .map(|p| crate::render::render_heading(&p.text, p.level, config, theme))
         .collect();
 
-    // Assign heading IDs in document order after the diagrams.
+    // Assign heading IDs in document order after the body images.
     for (p, result) in pending_headings.into_iter().zip(results) {
         if let Some((png, px_width, px_height)) = result {
             let id = images.len() as u32 + 1;
@@ -785,6 +777,67 @@ fn push_code_lines(
         lines.push(Line {
             spans,
             kind: LineKind::CodeBlock { lang: lang.clone() },
+        });
+    }
+}
+
+struct ImageSource {
+    src: String,
+    alt: String,
+}
+
+impl ImageSource {
+    fn render(&self, dir: Option<&Path>, images: &mut Vec<DocumentImage>) -> Option<Line> {
+        let image = DocumentImage::from_local(images.len() as u32 + 1, dir?, &self.src)?;
+        let line = Line::image(&image, self.alt.clone());
+        images.push(image);
+        Some(line)
+    }
+
+    fn placeholder(&self) -> String {
+        format!("[🖼 {}]({})", self.alt, self.src)
+    }
+}
+
+/// Keep byte ranges so block HTML around an image can still be printed verbatim.
+fn html_images(html: &str) -> impl Iterator<Item = (std::ops::Range<usize>, ImageSource)> + '_ {
+    use html5gum::{DefaultEmitter, Token, Tokenizer};
+
+    let mut emitter = DefaultEmitter::<usize>::new_with_span();
+    emitter.naively_switch_states(true);
+    Tokenizer::new_with_emitter(html, emitter).filter_map(|token| {
+        let Token::StartTag(mut tag) = token.ok()? else {
+            return None;
+        };
+        if tag.name != b"img" {
+            return None;
+        }
+        let mut attr = |key: &[u8]| {
+            let value = String::from_utf8(tag.attributes.remove(key)?.value.0).ok()?;
+            // Character references in HTML can decode to terminal controls.
+            Some(value.replace(char::is_control, " "))
+        };
+        let src = attr(b"src")?;
+        let alt = attr(b"alt").unwrap_or_default();
+        Some((tag.span.start..tag.span.end, ImageSource { src, alt }))
+    })
+}
+
+fn dim_text(content: String) -> Span {
+    Span::Text {
+        content,
+        style: Style {
+            dim: true,
+            ..Style::default()
+        },
+    }
+}
+
+fn push_html_text(lines: &mut Vec<Line>, html: &str) {
+    for line in html.lines().filter(|l| !l.trim().is_empty()) {
+        lines.push(Line {
+            spans: vec![dim_text(line.to_owned())],
+            kind: LineKind::Body,
         });
     }
 }
@@ -1022,15 +1075,25 @@ fn plain_width(span: &Span) -> usize {
     }
 }
 
-fn spans_plain_text_inline(spans: &[Span]) -> String {
-    let mut s = String::new();
-    for sp in spans {
-        match sp {
-            Span::Text { content, .. } | Span::Link { content, .. } => s.push_str(content),
-            Span::HeadingImage { .. } => {}
+/// Read the description independently of the surrounding paragraph and its styles.
+fn image_alt(parser: &mut Parser<'_>) -> String {
+    let mut alt = String::new();
+    let mut depth = 1;
+    for event in parser {
+        match event {
+            Event::Start(Tag::Image { .. }) => depth += 1,
+            Event::End(TagEnd::Image) => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            Event::Text(text) | Event::Code(text) => alt.push_str(&text),
+            Event::SoftBreak | Event::HardBreak => alt.push(' '),
+            _ => {}
         }
     }
-    s
+    alt
 }
 
 /// Flush the pending plain-text buffer into a styled span and clear it.
@@ -1068,7 +1131,7 @@ mod tests {
 
     fn build_plain(md: &str) -> RenderedDoc {
         let cfg = Config::default();
-        super::build(md, &cfg, Theme::Dark.into(), false)
+        super::build(md, &cfg, Theme::Dark.into(), false, None)
     }
 
     #[test]
@@ -1088,12 +1151,13 @@ mod tests {
             &Config::default(),
             Theme::Dark.into(),
             true,
+            None,
         );
         let diagrams: Vec<_> = doc
             .lines
             .iter()
             .filter_map(|line| match line.kind {
-                LineKind::Mermaid {
+                LineKind::BodyImage {
                     id, width, height, ..
                 } => Some((id, width, height)),
                 _ => None,
@@ -1397,13 +1461,82 @@ mod tests {
     }
 
     #[test]
-    fn build_image_renders_placeholder_text() {
-        let doc = build_plain("![alt](https://example.com/x.png)\n");
-        let placeholder = doc.lines.iter().any(|l| {
-            spans_plain_text(&l.spans).contains("alt")
-                && spans_plain_text(&l.spans).contains("https://example.com/x.png")
-        });
-        assert!(placeholder);
+    fn image_placeholders_keep_surrounding_text_inline() {
+        for url in ["https://example.com/x.png", "missing.png", "Cargo.toml"] {
+            let doc = build(
+                &format!("before ![**alt**]({url}) after"),
+                &Config::default(),
+                Theme::Dark.into(),
+                true,
+                None,
+            );
+            assert!(doc.images.is_empty());
+            assert_eq!(doc.lines.len(), 1);
+            assert_eq!(
+                spans_plain_text(&doc.lines[0].spans),
+                format!("before [🖼 alt]({url}) after")
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_image_formats_produce_searchable_png_previews() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("doc.md");
+        let image = image::RgbImage::from_pixel(12, 8, image::Rgb([80, 120, 220]));
+        for (ext, markdown) in [
+            ("png", "![Blue sky](photo.png)"),
+            ("jpg", "![Blue sky][sky]\n\n[sky]: photo.jpg"),
+            ("gif", "<img src='photo.gif' alt='Blue sky' />"),
+            (
+                "webp",
+                "Intro\n<br><br>\n<img src=\"photo.webp\" width=\"680\" alt=\"Blue sky\">",
+            ),
+        ] {
+            image.save(dir.path().join(format!("photo.{ext}"))).unwrap();
+            let doc = build(
+                markdown,
+                &Config::default(),
+                Theme::Dark.into(),
+                true,
+                Some(&source),
+            );
+            let LineKind::BodyImage { id, labels, .. } = &doc.lines.last().unwrap().kind else {
+                panic!("missing {ext} image");
+            };
+            assert_eq!(labels, "Blue sky");
+            let preview = image::load_from_memory_with_format(
+                &doc.image(*id).unwrap().png,
+                image::ImageFormat::Png,
+            )
+            .unwrap();
+            assert_eq!((preview.width(), preview.height()), (12, 8));
+            assert!(preview.to_rgb8().get_pixel(0, 0)[2] > 200);
+        }
+    }
+
+    #[test]
+    fn html_images_keep_alt_text_and_skip_comments() {
+        let doc = build_plain(
+            "Intro <IMG alt='A &amp; B' src=\"demo.png\" width=\"680\"> end\n\n\
+             <div>图<!-- <img src='hidden.png'> --><img src='pic.png' alt='示例'/>文</div>",
+        );
+        let text: Vec<_> = doc
+            .lines
+            .iter()
+            .map(|line| spans_plain_text(&line.spans))
+            .collect();
+        assert_eq!(
+            text,
+            [
+                "Intro [🖼 A & B](demo.png) end",
+                "",
+                "<div>图",
+                "[🖼 示例](pic.png)",
+                "文</div>",
+            ]
+        );
     }
 
     #[test]
