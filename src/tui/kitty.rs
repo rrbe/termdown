@@ -12,8 +12,6 @@ use crate::render;
 pub struct Placement {
     pub col: u16,
     pub row: u16,
-    /// Width available for a heading PNG, in display pixels.
-    pub max_width: Option<u32>,
     pub offset_y: u32,
     pub scale: Option<render::ImageScale>,
     pub crop: Option<render::SourceRows>,
@@ -32,14 +30,12 @@ impl ImageLifecycle {
         &mut self,
         w: &mut W,
         image: &render::DocumentImage,
-        width: Option<u32>,
+        scale: Option<render::ImageScale>,
     ) -> io::Result<()> {
         if self.transmitted.contains(&image.id) {
             return Ok(());
         }
-        let png = image
-            .png_at_width(width.unwrap_or(image.px_width))
-            .map_err(io::Error::other)?;
+        let png = image.png_for(scale).map_err(io::Error::other)?;
         render::transmit(w, image.id, &png)?;
         self.transmitted.insert(image.id);
         Ok(())
@@ -157,7 +153,6 @@ mod tests {
             Placement {
                 col: 5,
                 row: 10,
-                max_width: None,
                 offset_y: 0,
                 scale: None,
                 crop: None,
@@ -208,7 +203,6 @@ mod tests {
             Placement {
                 col: 0,
                 row: 0,
-                max_width: None,
                 offset_y: 0,
                 scale: None,
                 crop: None,

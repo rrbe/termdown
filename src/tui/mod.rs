@@ -217,6 +217,7 @@ impl App {
                             &self.config,
                             self.theme,
                             crate::supports_kitty_graphics(),
+                            Some(&resolved),
                         );
                         let new_path = resolved.display().to_string();
                         let new_cursor = self.push_new_doc(new_path, new_doc);
@@ -265,7 +266,7 @@ fn renumber_doc_images(doc: &mut layout::RenderedDoc, next_image_id: &mut u32) {
         }
         match &mut line.kind {
             layout::LineKind::Heading { id: Some(id), .. }
-            | layout::LineKind::Mermaid { id, .. } => {
+            | layout::LineKind::BodyImage { id, .. } => {
                 if let Some(&new) = id_map.get(id) {
                     *id = new;
                 }
@@ -411,6 +412,7 @@ fn reload_active_doc(app: &mut App) {
         &app.config,
         app.theme,
         crate::supports_kitty_graphics(),
+        Some(path.as_ref()),
     );
     renumber_doc_images(&mut new_doc, &mut app.next_image_id);
 
@@ -454,7 +456,13 @@ pub fn run(
             std::process::exit(1);
         }
     };
-    let doc = layout::build(&source, config, theme, graphics_supported);
+    let doc = layout::build(
+        &source,
+        config,
+        theme,
+        graphics_supported,
+        Some(path.as_ref()),
+    );
 
     if let Err(e) = run_ui(doc, path.to_string(), config.clone(), theme, watch) {
         eprintln!("termdown: tui error: {e}");
@@ -562,10 +570,10 @@ fn event_loop<B: Backend>(
                 app.images.reset_placements(&mut out)?;
                 app.needs_full_redraw = false;
             }
-            // Resize and upload a heading only when it first becomes visible.
+            // Resize and upload each image only when it first becomes visible.
             for (&id, placement) in &desired {
                 if let Some(image) = app.docs[app.cursor].doc.image(id) {
-                    app.images.register(&mut out, image, placement.max_width)?;
+                    app.images.register(&mut out, image, placement.scale)?;
                 }
             }
             app.images.sync(&mut out, &desired)?;
@@ -1000,8 +1008,8 @@ fn center_on_match(vp: &mut Viewport, doc: &layout::RenderedDoc, m: &search::Mat
     let logical = m.line_index;
     if let Some(vi) = vp.row_at(logical, m.byte_range.start, 0) {
         let mut offset = vp.height / 3;
-        if let layout::LineKind::Mermaid { width, height, .. } = doc.lines[logical].kind {
-            let rows = vp.diagram_fit(width, height).rows;
+        if let layout::LineKind::BodyImage { width, height, .. } = doc.lines[logical].kind {
+            let rows = vp.body_image_fit(width, height).rows;
             offset = offset.min(vp.height.saturating_sub(rows));
         }
         let new_top = vi.saturating_sub(usize::from(offset));
@@ -1716,11 +1724,12 @@ fn desired_image_placements(
             continue;
         }
         let (scale, crop) = fit.visible_slice(height, first.image_row, visible_rows);
-        let diagram = matches!(
+        let body_image = matches!(
             active.doc.lines[first.logical_index].kind,
-            layout::LineKind::Mermaid { .. }
+            layout::LineKind::BodyImage { .. }
         );
-        let scale = if diagram && crop.is_some() && active.viewport.cell_pixels.diagram.is_none() {
+        let pixels = active.viewport.cell_pixels;
+        let scale = if body_image && crop.is_some() && pixels.body.is_none() && !pixels.iterm2 {
             Some(crate::render::ImageScale::Rows(visible_rows))
         } else {
             scale
@@ -1730,11 +1739,6 @@ fn desired_image_placements(
             kitty::Placement {
                 col: col_offset,
                 row: vr,
-                max_width: if diagram {
-                    None
-                } else {
-                    active.viewport.heading_width()
-                },
                 offset_y: if first.image_row == 0 {
                     fit.offset_y
                 } else {
@@ -1900,7 +1904,6 @@ mod renumber_tests {
             kitty::Placement {
                 col: 0,
                 row: 2,
-                max_width: Some(320),
                 offset_y: 0,
                 scale: None,
                 crop: None,
@@ -1911,7 +1914,6 @@ mod renumber_tests {
             kitty::Placement {
                 col: 0,
                 row: 5,
-                max_width: Some(320),
                 offset_y: 0,
                 scale: None,
                 crop: None,
@@ -1922,7 +1924,7 @@ mod renumber_tests {
     #[test]
     fn paragraph_starts_half_a_cell_below_the_image_across_resize() {
         let config = Config::default();
-        let mut doc = layout::build("## Start\n\nBody", &config, Theme::Dark.into(), false);
+        let mut doc = layout::build("## Start\n\nBody", &config, Theme::Dark.into(), false, None);
         // Pin the image height independently of the platform fonts.
         doc.images[0].px_height = 79;
         let mut app =
@@ -1955,6 +1957,7 @@ mod renumber_tests {
             &config,
             Theme::Dark.into(),
             false,
+            None,
         );
         doc.images[0].px_width = 320;
         doc.images[0].px_height = 61;
@@ -1981,7 +1984,7 @@ mod renumber_tests {
         RenderedDoc {
             lines: vec![Line {
                 spans: vec![],
-                kind: LineKind::Mermaid {
+                kind: LineKind::BodyImage {
                     id: 1,
                     width: 800,
                     height: 640,
@@ -2049,8 +2052,8 @@ mod renumber_tests {
                         frame,
                         &mut app,
                         CellMetrics {
-                            diagram: Some(CellPixels::default()),
-                            heading: None,
+                            body: Some(CellPixels::default()),
+                            ..CellMetrics::default()
                         },
                     );
                     assert_eq!(
@@ -2062,7 +2065,6 @@ mod renumber_tests {
                         kitty::Placement {
                             col,
                             row: 0,
-                            max_width: None,
                             offset_y: 0,
                             scale: Some(crate::render::ImageScale::Rows(height)),
                             crop: None,
@@ -2117,7 +2119,13 @@ fn code_block_uses_foreground_colors_on_the_terminal_background() {
 
     for theme in [Theme::Dark, Theme::Light] {
         let config = Config::default();
-        let doc = layout::build("```rust\nlet n = 42;\n```", &config, theme.into(), false);
+        let doc = layout::build(
+            "```rust\nlet n = 42;\n```",
+            &config,
+            theme.into(),
+            false,
+            None,
+        );
         let mut app = App::new_with_initial_doc("code.md".into(), doc, 3, 20, config, theme.into());
         let mut terminal = Terminal::new(TestBackend::new(20, 4)).unwrap();
         terminal

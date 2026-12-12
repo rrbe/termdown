@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
 use ab_glyph::{point, Font, GlyphId, GlyphImageFormat, PxScale, ScaleFont};
@@ -383,13 +384,12 @@ pub fn render_heading(
 
 // ─── Kitty Graphics Protocol ────────────────────────────────────────────────
 
-/// Discard any pending bytes on stdin without blocking. Cheap; safe to call
-/// unconditionally at end of cat-mode.
+/// Discard pending terminal input without blocking.
 #[cfg(unix)]
-pub fn flush_stdin() {
+pub fn flush_input(fd: std::os::fd::RawFd) {
     // SAFETY: tcflush is a standard POSIX call on a process-owned fd.
     unsafe {
-        libc::tcflush(libc::STDIN_FILENO, libc::TCIFLUSH);
+        libc::tcflush(fd, libc::TCIFLUSH);
     }
 }
 
@@ -400,7 +400,7 @@ pub fn flush_stdin() {
 #[cfg(unix)]
 pub fn drain_iterm2_acks() {
     std::thread::sleep(std::time::Duration::from_millis(50));
-    flush_stdin();
+    flush_input(libc::STDOUT_FILENO);
 }
 
 /// Encode PNG data as a Kitty graphics protocol escape sequence.
@@ -518,7 +518,7 @@ fn placement_options(scale: Option<ImageScale>, offset_y: u32) -> String {
     let mut size = match scale {
         Some(ImageScale::Columns(cols)) => format!(",c={cols}"),
         Some(ImageScale::Rows(rows)) => format!(",r={rows}"),
-        None => String::new(),
+        Some(ImageScale::Pixels(..)) | None => String::new(),
     };
     if offset_y != 0 {
         size.push_str(&format!(",Y={offset_y}"));
@@ -552,7 +552,46 @@ pub struct DocumentImage {
 }
 
 impl DocumentImage {
-    pub fn height_at_width(&self, width: u32) -> u32 {
+    /// Decode one local image for Kitty. Animated formats use their first frame.
+    pub fn from_local(id: u32, base: &Path, url: &str) -> Option<Self> {
+        let path = percent_encoding::percent_decode_str(url.split(['?', '#']).next()?)
+            .decode_utf8()
+            .ok()?;
+        if path.contains("://") || path.starts_with("//") || path.starts_with(r"\\") {
+            return None;
+        }
+        let path = base.join(path.as_ref());
+        let metadata = path.metadata().ok()?;
+        if !metadata.is_file() || metadata.len() > 32 * 1024 * 1024 {
+            return None;
+        }
+
+        // Bound both the decode and the preview retained in document history.
+        let mut reader = image::ImageReader::open(path)
+            .ok()?
+            .with_guessed_format()
+            .ok()?;
+        let mut limits = image::Limits::default();
+        limits.max_alloc = Some(128 * 1024 * 1024);
+        reader.limits(limits);
+        let mut image = reader.decode().ok()?;
+        const MAX_SIDE: u32 = 2048;
+        if image.width().max(image.height()) > MAX_SIDE {
+            image = image.thumbnail(MAX_SIDE, MAX_SIDE);
+        }
+        let mut png = Vec::new();
+        image
+            .write_to(&mut std::io::Cursor::new(&mut png), ImageFormat::Png)
+            .ok()?;
+        Some(Self {
+            id,
+            png,
+            px_width: image.width(),
+            px_height: image.height(),
+        })
+    }
+
+    fn height_at_width(&self, width: u32) -> u32 {
         if self.px_width <= width {
             return self.px_height;
         }
@@ -560,15 +599,16 @@ impl DocumentImage {
         ((f64::from(self.px_height) * ratio).round() as u32).max(1)
     }
 
-    /// iTerm2 drops column-only placements. Send the actual display pixels
-    /// so that row layout, offsets and scrolling all use the same dimensions.
-    pub fn png_at_width(&self, width: u32) -> image::ImageResult<std::borrow::Cow<'_, [u8]>> {
-        if self.px_width <= width {
+    pub fn png_for(
+        &self,
+        scale: Option<ImageScale>,
+    ) -> image::ImageResult<std::borrow::Cow<'_, [u8]>> {
+        let Some(ImageScale::Pixels(width, height)) = scale else {
             return Ok(std::borrow::Cow::Borrowed(&self.png));
-        }
+        };
         let image = image::load_from_memory_with_format(&self.png, ImageFormat::Png)?.resize_exact(
             width,
-            self.height_at_width(width),
+            height,
             image::imageops::FilterType::Triangle,
         );
         let mut png = Vec::new();
@@ -587,6 +627,8 @@ pub struct CellSize {
 pub enum ImageScale {
     Columns(u16),
     Rows(u16),
+    /// Resize the PNG before transmission, then place it at its native size.
+    Pixels(u32, u32),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -619,7 +661,10 @@ impl ImageFit {
         };
         let y = boundary(first);
         let end = if first + count == self.rows {
-            height
+            match self.scale {
+                Some(ImageScale::Pixels(_, resized)) => resized,
+                _ => height,
+            }
         } else {
             boundary(first + count)
         };
@@ -647,24 +692,67 @@ impl Default for CellPixels {
     }
 }
 
-/// Diagrams keep the PTY dimensions. Headings can use a more precise
+/// Body images keep the PTY dimensions. Headings can use a more precise
 /// character cell when the window size includes partial rows or columns.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct CellMetrics {
     pub heading: Option<CellPixels>,
-    pub diagram: Option<CellPixels>,
+    pub body: Option<CellPixels>,
+    pub iterm2: bool,
 }
 
 impl CellMetrics {
     pub fn query(previous: Option<CellPixels>) -> Self {
         let window = crossterm::terminal::window_size().ok();
-        let diagram = window.as_ref().and_then(|ws| {
+        let body = window.as_ref().and_then(|ws| {
             let width = u32::from(ws.width).checked_div(u32::from(ws.columns))?;
             let height = u32::from(ws.height).checked_div(u32::from(ws.rows))?;
             (width > 0 && height > 0).then_some(CellPixels { width, height })
         });
-        let heading = CellPixels::ghostty_cell(window.as_ref(), previous).or(diagram);
-        Self { heading, diagram }
+        let heading = CellPixels::ghostty_cell(window.as_ref(), previous).or(body);
+        Self {
+            heading,
+            body,
+            iterm2: crate::is_iterm2(),
+        }
+    }
+
+    /// Decide how many rows to reserve and which axis, if any, limits the image.
+    pub fn body_fit(self, width: u32, height: u32, area: CellSize) -> ImageFit {
+        let cell = self.body.unwrap_or_default();
+        let natural_cols = f64::from(width) / f64::from(cell.width);
+        let natural_rows = f64::from(height) / f64::from(cell.height);
+        let cols = area.cols.max(1);
+        let rows = area.rows.max(1);
+        let horizontal_scale = f64::from(cols) / natural_cols;
+        let vertical_scale = f64::from(rows) / natural_rows;
+        // Some terminals stretch to the exact cell rectangle when both axes
+        // are given. Send only the limiting axis to preserve the aspect ratio.
+        let (factor, scale) = if horizontal_scale < 1.0 && horizontal_scale <= vertical_scale {
+            (horizontal_scale, Some(ImageScale::Columns(cols)))
+        } else if vertical_scale < 1.0 {
+            (vertical_scale, Some(ImageScale::Rows(rows)))
+        } else {
+            (1.0, None)
+        };
+        // iTerm2 drops placements that specify only rows or only columns.
+        // Resize before transmission and crop in the resized PNG's coordinates.
+        if self.iterm2 && scale.is_some() {
+            let width = ((f64::from(width) * factor).round() as u32).max(1);
+            let height = ((f64::from(height) * factor).round() as u32).max(1);
+            return ImageFit {
+                offset_y: 0,
+                source_pixels_per_row: f64::from(cell.height),
+                rows: height.div_ceil(cell.height) as u16,
+                scale: Some(ImageScale::Pixels(width, height)),
+            };
+        }
+        ImageFit {
+            offset_y: 0,
+            source_pixels_per_row: f64::from(cell.height) / factor,
+            rows: ((natural_rows * factor).ceil() as u16).clamp(1, rows),
+            scale,
+        }
     }
 }
 
@@ -715,7 +803,9 @@ impl CellPixels {
         self.width * u32::from(cols.max(1))
     }
 
-    pub fn heading_fit(self, height: u32, before_paragraph: bool) -> ImageFit {
+    pub fn heading_fit(self, image: &DocumentImage, cols: u16, before_paragraph: bool) -> ImageFit {
+        let width = self.width_for(cols);
+        let height = image.height_at_width(width);
         let gap = if before_paragraph {
             self.height.div_ceil(2)
         } else {
@@ -730,32 +820,7 @@ impl CellPixels {
                 0
             },
             source_pixels_per_row: f64::from(self.height),
-            scale: None,
-        }
-    }
-
-    /// Decide how many rows to reserve and which axis, if any, limits the image.
-    pub fn fit(self, width: u32, height: u32, area: CellSize) -> ImageFit {
-        let natural_cols = f64::from(width) / f64::from(self.width);
-        let natural_rows = f64::from(height) / f64::from(self.height);
-        let cols = area.cols.max(1);
-        let rows = area.rows.max(1);
-        let horizontal_scale = f64::from(cols) / natural_cols;
-        let vertical_scale = f64::from(rows) / natural_rows;
-        // Some terminals stretch to the exact cell rectangle when both axes
-        // are given. Send only the limiting axis to preserve the aspect ratio.
-        let (factor, scale) = if horizontal_scale < 1.0 && horizontal_scale <= vertical_scale {
-            (horizontal_scale, Some(ImageScale::Columns(cols)))
-        } else if vertical_scale < 1.0 {
-            (vertical_scale, Some(ImageScale::Rows(rows)))
-        } else {
-            (1.0, None)
-        };
-        ImageFit {
-            offset_y: 0,
-            source_pixels_per_row: f64::from(self.height) / factor,
-            rows: ((natural_rows * factor).ceil() as u16).clamp(1, rows),
-            scale,
+            scale: (image.px_width > width).then_some(ImageScale::Pixels(width, height)),
         }
     }
 }
@@ -800,14 +865,14 @@ mod kitty_tests {
 
     #[test]
     fn fitted_images_only_send_the_limiting_axis() {
-        let pixels = CellPixels::default();
+        let pixels = CellMetrics::default();
         let area = CellSize { cols: 80, rows: 15 };
         for (width, height, rows, scale, kitty_size) in [
             (608, 176, 11, None, ""),
             (800, 200, 10, Some(ImageScale::Columns(80)), ",c=80"),
             (320, 640, 15, Some(ImageScale::Rows(15)), ",r=15"),
         ] {
-            let fit = pixels.fit(width, height, area);
+            let fit = pixels.body_fit(width, height, area);
             assert_eq!(fit.rows, rows);
             assert_eq!(fit.scale, scale);
             let display = kitty_display(b"png", fit.scale, None);
@@ -816,8 +881,22 @@ mod kitty_tests {
     }
 
     #[test]
+    fn iterm2_crops_the_resized_body_image_in_pixels() {
+        let pixels = CellMetrics {
+            iterm2: true,
+            ..CellMetrics::default()
+        };
+        let fit = pixels.body_fit(800, 550, CellSize { cols: 40, rows: 20 });
+        assert_eq!(fit.scale, Some(ImageScale::Pixels(320, 220)));
+        assert_eq!(fit.rows, 14);
+        let (scale, crop) = fit.visible_slice(550, 10, 4);
+        assert_eq!(scale, fit.scale);
+        assert_eq!(crop, Some(SourceRows { y: 160, height: 60 }));
+    }
+
+    #[test]
     fn clipped_diagram_rows_cover_the_source_at_the_original_scale() {
-        let fit = CellPixels::default().fit(320, 640, CellSize { cols: 80, rows: 15 });
+        let fit = CellMetrics::default().body_fit(320, 640, CellSize { cols: 80, rows: 15 });
         let (scale, top) = fit.visible_slice(640, 0, 7);
         let (next_scale, bottom) = fit.visible_slice(640, 7, 8);
         let (top, bottom) = (top.unwrap(), bottom.unwrap());

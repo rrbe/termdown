@@ -74,33 +74,24 @@ impl Viewport {
         }
     }
 
-    pub fn diagram_fit(&self, width: u32, height: u32) -> ImageFit {
-        self.cell_pixels
-            .diagram
-            .unwrap_or_default()
-            .fit(width, height, self.area())
-    }
-
-    pub fn heading_width(&self) -> Option<u32> {
-        self.cell_pixels
-            .heading
-            .map(|cell| cell.width_for(self.width))
+    pub fn body_image_fit(&self, width: u32, height: u32) -> ImageFit {
+        self.cell_pixels.body_fit(width, height, self.area())
     }
 
     pub fn image(&self, doc: &RenderedDoc, index: usize) -> Option<(u32, u32, ImageFit)> {
         let line = doc.lines.get(index)?;
         match line.kind {
-            LineKind::Mermaid {
+            LineKind::BodyImage {
                 id, width, height, ..
-            } => Some((id, height, self.diagram_fit(width, height))),
+            } => Some((id, height, self.body_image_fit(width, height))),
             LineKind::Heading {
                 level,
                 id: Some(id),
             } => {
                 let img = doc.image(id)?;
-                let height = img.height_at_width(self.heading_width().unwrap_or(img.px_width));
+                let height = img.px_height;
                 let fit = if let Some(cell) = self.cell_pixels.heading {
-                    cell.heading_fit(height, doc.heading_before_paragraph(index))
+                    cell.heading_fit(img, self.width, doc.heading_before_paragraph(index))
                 } else {
                     let rows = match level {
                         1 => 6,
@@ -184,7 +175,7 @@ impl Viewport {
         }
     }
 
-    /// Keep a diagram fully visible on at least one page as we scroll past it.
+    /// Keep a body image fully visible on at least one page as we scroll past it.
     pub fn scroll_page(&mut self, doc: &RenderedDoc, delta: i32) {
         let before = self.top;
         self.scroll_by(delta);
@@ -198,7 +189,7 @@ impl Viewport {
         };
         let logical = edge.logical_index;
         let Some(Line {
-            kind: LineKind::Mermaid { width, height, .. },
+            kind: LineKind::BodyImage { width, height, .. },
             ..
         }) = doc.lines.get(logical)
         else {
@@ -206,8 +197,8 @@ impl Viewport {
         };
         let start = self
             .visual_line_for_logical(logical)
-            .expect("diagram at viewport edge has a visual row");
-        let rows = usize::from(self.diagram_fit(*width, *height).rows);
+            .expect("image at viewport edge has a visual row");
+        let rows = usize::from(self.body_image_fit(*width, *height).rows);
         let earliest_top = (start + rows).saturating_sub(usize::from(self.height));
 
         if delta > 0 && before < earliest_top && self.top > start {

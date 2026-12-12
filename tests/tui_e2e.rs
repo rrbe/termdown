@@ -241,6 +241,31 @@ fn heading_page() -> String {
 }
 
 #[test]
+fn linked_document_resolves_images_relative_to_its_own_directory() {
+    let mut term = Terminal::open("[Album](photos/album.md)", size(12, 40, 16));
+    let dir = term._directory.path().join("photos");
+    std::fs::create_dir(&dir).unwrap();
+    image::RgbImage::new(640, 160)
+        .save(dir.join("blue sky.png"))
+        .unwrap();
+    std::fs::write(
+        dir.join("album.md"),
+        "before[![Sky][photo]](../doc.md)after\n\n[photo]: blue%20sky.png",
+    )
+    .unwrap();
+    term.send(b"\r");
+    term.wait("image between paragraphs in the linked document", |t| {
+        let output = String::from_utf8_lossy(&t.bytes);
+        output.contains("\x1b_Gf=100,a=t,")
+            && output.contains("\x1b[2;1H\x1b_Ga=p,i=1,p=1,C=1,q=2,c=40;")
+            && t.row(0) == "before"
+            && t.row(6) == "after"
+    });
+    term.send(b"\r");
+    term.wait("follow the image link", |t| t.row(0) == "Album");
+}
+
+#[test]
 fn scrolling_clips_and_restores_the_heading_image() {
     let mut term = Terminal::open(&heading_page(), size(24, 64, 12));
     let prefix = "\x1b[1;1H\x1b_Ga=p,i=1,p=1";
