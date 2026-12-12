@@ -80,7 +80,8 @@ impl Viewport {
             .fit(width, height, self.area())
     }
 
-    pub fn image(&self, line: &Line) -> Option<(u32, u32, ImageFit)> {
+    pub fn image(&self, doc: &RenderedDoc, index: usize) -> Option<(u32, u32, ImageFit)> {
+        let line = doc.lines.get(index)?;
         match line.kind {
             LineKind::Mermaid {
                 id, width, height, ..
@@ -90,11 +91,7 @@ impl Viewport {
                     return None;
                 };
                 let fit = if let Some(cell) = self.cell_pixels {
-                    ImageFit {
-                        rows: px_height.div_ceil(cell.height) as u16,
-                        source_pixels_per_row: f64::from(cell.height),
-                        scale: None,
-                    }
+                    cell.heading_fit(*px_height, doc.heading_before_paragraph(index))
                 } else {
                     let rows = match level {
                         1 => 6,
@@ -102,6 +99,7 @@ impl Viewport {
                         _ => 3,
                     };
                     ImageFit {
+                        offset_y: 0,
                         rows,
                         source_pixels_per_row: f64::from(*px_height) / f64::from(rows),
                         scale: Some(ImageScale::Rows(rows)),
@@ -132,7 +130,7 @@ impl Viewport {
             }
         }
         let metadata_rows = lines.len();
-        lines.extend(wrap_all(&doc.lines, self));
+        lines.extend(wrap_all(doc, self));
         self.visual_lines = lines;
         self.cached_area = Some((area, self.cell_pixels));
         self.cache_metadata_expanded = expanded;
@@ -320,15 +318,15 @@ fn metadata_visual_lines(
     out
 }
 
-fn wrap_all(lines: &[Line], viewport: &Viewport) -> Vec<VisualLine> {
+fn wrap_all(doc: &RenderedDoc, viewport: &Viewport) -> Vec<VisualLine> {
     use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
     let max = usize::from(viewport.width);
 
-    let mut out = Vec::with_capacity(lines.len());
-    for (li, line) in lines.iter().enumerate() {
+    let mut out = Vec::with_capacity(doc.lines.len());
+    for (li, line) in doc.display_lines(viewport.cell_pixels.is_some()) {
         // Reserve the same row count used by the graphics placements.
-        if let Some((_, _, fit)) = viewport.image(line) {
+        if let Some((_, _, fit)) = viewport.image(doc, li) {
             for image_row in 0..fit.rows {
                 out.push(VisualLine {
                     logical_index: li,
@@ -342,6 +340,7 @@ fn wrap_all(lines: &[Line], viewport: &Viewport) -> Vec<VisualLine> {
         }
         match line.kind {
             LineKind::Blank
+            | LineKind::HeadingGap
             | LineKind::Heading { .. }
             | LineKind::HorizontalRule
             | LineKind::Table => {

@@ -40,6 +40,40 @@ impl<W: Write> CatOutput<W> {
         Ok(())
     }
 
+    fn heading(
+        &mut self,
+        img: &render::DocumentImage,
+        cols: u16,
+        pixels: Option<CellPixels>,
+        before_paragraph: bool,
+    ) -> image::ImageResult<()> {
+        let width = pixels.unwrap_or_default().width * u32::from(cols);
+        let Some(cell) = pixels.filter(|_| before_paragraph) else {
+            let scale = (img.px_width > width).then_some(render::ImageScale::Columns(cols));
+            self.line(&render::kitty_display(&img.png, scale, None))?;
+            return Ok(());
+        };
+
+        // iTerm2 drops column-only placements. Scale overwide headings to
+        // their exact display size so both terminals use the same pixel gap.
+        let mut resized = Vec::new();
+        let (png, height) = if img.px_width > width {
+            let image = image::load_from_memory_with_format(&img.png, image::ImageFormat::Png)?
+                .resize(width, img.px_height, image::imageops::FilterType::Triangle);
+            image.write_to(&mut io::Cursor::new(&mut resized), image::ImageFormat::Png)?;
+            (&resized, image.height())
+        } else {
+            (&img.png, img.px_height)
+        };
+        let fit = cell.heading_fit(height, true);
+        self.line(&render::kitty_display(png, None, Some(fit.offset_y)))?;
+        // C=1 leaves the cursor at the placement origin. line() advanced one row.
+        for _ in 1..fit.rows {
+            self.line("")?;
+        }
+        Ok(())
+    }
+
     fn terminal_line(&mut self, mut line: &str, width: usize) -> io::Result<()> {
         let mut used = 0;
         while !line.is_empty() {
@@ -104,8 +138,9 @@ pub fn print(doc: &RenderedDoc, screen: CellSize, colors: &Colors, config: &Conf
         }
     }
 
-    for line_index in 0..doc.lines.len() {
-        write_line(&mut out, doc, line_index, is_tty, screen, colors);
+    let pixels = is_tty.then(CellPixels::query).flatten();
+    for (line_index, _) in doc.display_lines(pixels.is_some()) {
+        write_line(&mut out, doc, line_index, is_tty, pixels, screen, colors);
     }
     let _ = out.inner.flush();
 }
@@ -115,13 +150,14 @@ fn write_line<W: Write>(
     doc: &RenderedDoc,
     line_index: usize,
     display_images: bool,
+    pixels: Option<CellPixels>,
     screen: CellSize,
     colors: &Colors,
 ) {
     let line = &doc.lines[line_index];
     let term_width = usize::from(screen.cols);
     match &line.kind {
-        LineKind::Blank => {
+        LineKind::Blank | LineKind::HeadingGap => {
             let _ = out.line("");
         }
         LineKind::HorizontalRule => {
@@ -129,15 +165,15 @@ fn write_line<W: Write>(
             let _ = out.line(&format!("{DIM_ON}{}{RESET}", "\u{2500}".repeat(width)));
         }
         LineKind::Heading { id, .. } => {
-            if display_images {
-                if let Some(image_id) = id {
-                    if let Some(img) = doc.images.iter().find(|i| i.id == *image_id) {
-                        let pixels = CellPixels::query().unwrap_or_default();
-                        let scale = (img.px_width > pixels.width * u32::from(screen.cols))
-                            .then_some(render::ImageScale::Columns(screen.cols));
-                        let _ = out.line(&render::kitty_display(&img.png, scale));
-                        return;
-                    }
+            if let (true, Some(image_id)) = (display_images, id) {
+                if let Some(img) = doc.images.iter().find(|i| i.id == *image_id) {
+                    let _ = out.heading(
+                        img,
+                        screen.cols,
+                        pixels,
+                        doc.heading_before_paragraph(line_index),
+                    );
+                    return;
                 }
             }
             let text = doc
@@ -156,10 +192,8 @@ fn write_line<W: Write>(
                     cols: screen.cols,
                     rows: screen.rows.saturating_sub(1),
                 };
-                let fit = CellPixels::query()
-                    .unwrap_or_default()
-                    .fit(*width, *height, area);
-                let _ = out.line(&render::kitty_display(&img.png, fit.scale));
+                let fit = pixels.unwrap_or_default().fit(*width, *height, area);
+                let _ = out.line(&render::kitty_display(&img.png, fit.scale, None));
             }
         }
         LineKind::BlockQuote { depth } => {
@@ -351,6 +385,46 @@ fn color_bg(c: Color) -> String {
 mod tests {
     use super::*;
     use crate::style::{display_width, strip_ansi, BOLD_ON, RESET};
+
+    #[test]
+    fn narrow_heading_reserves_its_scaled_height_and_half_a_row() {
+        let theme = crate::theme::Theme::Dark;
+        let colors = Colors::for_theme(theme);
+        let mut doc =
+            crate::layout::build("## Guide\n\nBody", &Config::default(), theme.into(), false);
+        let img = &mut doc.images[0];
+        // A 2:1 source fits in 80 x 40 px, leaving 20 px above and below.
+        img.px_width = 160;
+        img.px_height = 80;
+        img.png.clear();
+        image::RgbaImage::new(160, 80)
+            .write_to(&mut io::Cursor::new(&mut img.png), image::ImageFormat::Png)
+            .unwrap();
+        let mut out = CatOutput {
+            inner: Vec::new(),
+            margin: LEFT_MARGIN,
+            wrap_width: Some(10),
+        };
+        let screen = CellSize { cols: 10, rows: 20 };
+        let pixels = CellPixels {
+            width: 8,
+            height: 40,
+        };
+        for (i, _) in doc.display_lines(true) {
+            write_line(&mut out, &doc, i, true, Some(pixels), screen, &colors);
+        }
+        let output = String::from_utf8(out.inner).unwrap();
+        let (header, payload) = output.split_once(';').unwrap();
+        assert!(header.contains(",Y=20") && header.contains(",C=1"));
+        let (payload, rest) = payload.split_once("\x1b\\").unwrap();
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(payload)
+            .unwrap();
+        let image = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((image.width(), image.height()), (80, 40));
+        assert_eq!(rest, "\n\n  Body\n");
+    }
 
     #[test]
     fn terminal_continuations_preserve_margin_styles_and_graphemes() {

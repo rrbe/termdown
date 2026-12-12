@@ -230,24 +230,36 @@ fn heading_page() -> String {
 #[test]
 fn scrolling_clips_and_restores_the_heading_image() {
     let mut term = Terminal::open(&heading_page(), size(24, 64, 12));
+    let prefix = "\x1b[1;1H\x1b_Ga=p,i=1,p=1";
     term.wait("initial image", |t| {
-        String::from_utf8_lossy(&t.bytes).contains("a=p,i=1,p=1")
+        String::from_utf8_lossy(&t.bytes)
+            .split_once(prefix)
+            .is_some_and(|(_, rest)| rest.contains("\x1b\\"))
     });
+    let initial = String::from_utf8_lossy(&term.bytes);
+    let (_, placement) = initial.split_once(prefix).unwrap();
+    let (options, _) = placement.split_once(';').unwrap();
+    // Font metrics vary by platform. The first cell includes the placement offset.
+    let offset = options
+        .split(',')
+        .find_map(|part| part.strip_prefix("Y="))
+        .map(|v| v.parse::<u32>().unwrap())
+        .unwrap_or(0);
+    let crop = format!(",y={},", 12 - offset);
+    let restored = format!("{prefix}{options};");
     term.bytes.clear();
     term.send(b"\x1b[B");
     term.wait("image cropped by one cell at row one", |t| {
         String::from_utf8_lossy(&t.bytes)
             .split("\x1b\\")
             .any(|packet| {
-                packet.contains("\x1b[1;1H\x1b_Ga=p,i=1,p=1") && packet.contains(",y=12,")
+                packet.contains(prefix) && packet.contains(&crop) && !packet.contains(",Y=")
             })
     });
     term.bytes.clear();
     term.send(b"\x1b[A");
     term.wait("whole image restored at row one", |t| {
-        String::from_utf8_lossy(&t.bytes)
-            .split("\x1b\\")
-            .any(|packet| packet.contains("\x1b[1;1H\x1b_Ga=p,i=1,p=1") && !packet.contains(",y="))
+        String::from_utf8_lossy(&t.bytes).contains(&restored)
     });
 }
 

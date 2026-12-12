@@ -12,6 +12,7 @@ use crate::render;
 pub struct Placement {
     pub col: u16,
     pub row: u16,
+    pub offset_y: u32,
     pub scale: Option<render::ImageScale>,
     pub crop: Option<render::SourceRows>,
 }
@@ -65,6 +66,7 @@ impl ImageLifecycle {
                     placement.row,
                     placement.scale,
                     placement.crop,
+                    placement.offset_y,
                 )?;
                 self.placed.insert(id, placement);
             }
@@ -136,6 +138,7 @@ mod tests {
             Placement {
                 col: 5,
                 row: 10,
+                offset_y: 0,
                 scale: None,
                 crop: None,
             },
@@ -185,6 +188,7 @@ mod tests {
             Placement {
                 col: 0,
                 row: 0,
+                offset_y: 0,
                 scale: None,
                 crop: None,
             },

@@ -10,7 +10,7 @@ use image::{ImageEncoder, Rgba, RgbaImage};
 use crate::config::Config;
 use crate::font::{self, FontSet};
 use crate::style;
-use crate::theme::Theme;
+use crate::theme::{ResolvedTheme, Theme};
 
 // ─── Text Metrics ───────────────────────────────────────────────────────────
 
@@ -272,7 +272,7 @@ fn draw_raster_glyph(
 // ─── Heading Rendering ──────────────────────────────────────────────────────
 
 /// Process-global cache of rasterized heading PNGs, keyed on
-/// `(level, theme, font fingerprint, text)`. Rasterization (glyph drawing + PNG
+/// `(level, theme, text color, font fingerprint, text)`. Rasterization (glyph drawing + PNG
 /// encoding) is the dominant cost of a render, so live-reload re-renders only
 /// headings whose text actually changed — everything else is served from here.
 /// The configured heading fonts are folded into the key via
@@ -282,8 +282,8 @@ fn draw_raster_glyph(
 /// library use). Mirrors the `FONT_DATA_CACHE` pattern in `font.rs`.
 /// Rasterized heading: PNG bytes plus pixel `(width, height)`.
 type RenderedHeading = (Vec<u8>, u32, u32);
-/// `(level, theme, font fingerprint, text)` — see [`HEADING_CACHE`].
-type HeadingCacheKey = (u8, Theme, String, String);
+/// `(level, theme, text color, font fingerprint, text)` — see [`HEADING_CACHE`].
+type HeadingCacheKey = (u8, Theme, [u8; 4], String, String);
 static HEADING_CACHE: OnceLock<Mutex<HashMap<HeadingCacheKey, RenderedHeading>>> = OnceLock::new();
 
 /// Soft cap so a long editing session that churns through many distinct
@@ -309,8 +309,7 @@ fn font_fingerprint(config: &Config) -> String {
 /// PNG encoding fails (caller should fall back to ANSI text).
 ///
 /// Returns the PNG bytes and the image's pixel dimensions `(width, height)`.
-/// The TUI needs the pixel height to compute how many terminal rows the image
-/// occupies (`ceil(height / cell_pixel_height)`); cat mode ignores it.
+/// The display modes use the pixel height to position the next paragraph.
 ///
 /// Results are memoized in [`HEADING_CACHE`]; a cache hit skips all
 /// rasterization. The lock is held only for the brief get / insert, never
@@ -320,17 +319,23 @@ pub fn render_heading(
     text: &str,
     level: u8,
     config: &Config,
-    theme: Theme,
+    theme: ResolvedTheme,
 ) -> Option<(Vec<u8>, u32, u32)> {
     let cache = HEADING_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    let key: HeadingCacheKey = (level, theme, font_fingerprint(config), text.to_owned());
+    let st = style::heading_style(level, theme);
+    let key: HeadingCacheKey = (
+        level,
+        theme.base,
+        st.color,
+        font_fingerprint(config),
+        text.to_owned(),
+    );
     if let Ok(map) = cache.lock() {
         if let Some(hit) = map.get(&key) {
             return Some(hit.clone());
         }
     }
 
-    let st = style::heading_style(level, theme);
     let fonts = font::get_fonts(config)?;
     let scale = PxScale {
         x: st.size,
@@ -399,7 +404,13 @@ pub fn drain_iterm2_acks() {
 }
 
 /// Encode PNG data as a Kitty graphics protocol escape sequence.
-pub fn kitty_display(png: &[u8], scale: Option<ImageScale>) -> String {
+/// A manual placement keeps the cursor at the origin even at zero offset.
+/// The caller then advances it by the exact number of reserved rows.
+pub fn kitty_display(
+    png: &[u8],
+    scale: Option<ImageScale>,
+    manual_offset_y: Option<u32>,
+) -> String {
     use base64::engine::general_purpose::STANDARD;
     let b64 = STANDARD.encode(png);
     let mut out = String::new();
@@ -413,8 +424,15 @@ pub fn kitty_display(png: &[u8], scale: Option<ImageScale>) -> String {
         let m = if end == total { "0" } else { "1" };
         if first {
             first = false;
-            let size = placement_size(scale);
-            out.push_str(&format!("\x1b_Gf=100,a=T,q=2,m={m}{size};{chunk}\x1b\\"));
+            let size = placement_options(scale, manual_offset_y.unwrap_or(0));
+            let cursor = if manual_offset_y.is_some() {
+                ",C=1"
+            } else {
+                ""
+            };
+            out.push_str(&format!(
+                "\x1b_Gf=100,a=T,q=2,m={m}{size}{cursor};{chunk}\x1b\\"
+            ));
         } else {
             out.push_str(&format!("\x1b_Gm={m};{chunk}\x1b\\"));
         }
@@ -481,12 +499,13 @@ pub fn place<W: Write>(
     row: u16,
     scale: Option<ImageScale>,
     crop: Option<SourceRows>,
+    offset_y: u32,
 ) -> std::io::Result<()> {
     let crop = crop
         .map(|part| format!(",y={},h={}", part.y, part.height))
         .unwrap_or_default();
     // CUP (cursor position) is 1-indexed: row+1, col+1.
-    let size = placement_size(scale);
+    let size = placement_options(scale, offset_y);
     write!(
         w,
         "\x1b7\x1b[{};{}H\x1b_Ga=p,i={id},p={id},C=1,q=2{size}{crop};\x1b\\\x1b8",
@@ -495,12 +514,16 @@ pub fn place<W: Write>(
     )
 }
 
-fn placement_size(scale: Option<ImageScale>) -> String {
-    match scale {
+fn placement_options(scale: Option<ImageScale>, offset_y: u32) -> String {
+    let mut size = match scale {
         Some(ImageScale::Columns(cols)) => format!(",c={cols}"),
         Some(ImageScale::Rows(rows)) => format!(",r={rows}"),
         None => String::new(),
+    };
+    if offset_y != 0 {
+        size.push_str(&format!(",Y={offset_y}"));
     }
+    size
 }
 
 /// Delete a single placement of `id`. Keeps the cached image data so future
@@ -547,6 +570,8 @@ pub struct SourceRows {
 }
 
 pub struct ImageFit {
+    /// Offset within the first cell, in display pixels.
+    pub offset_y: u32,
     pub source_pixels_per_row: f64,
     pub rows: u16,
     pub scale: Option<ImageScale>,
@@ -562,11 +587,15 @@ impl ImageFit {
         if count == self.rows {
             return (self.scale, None);
         }
-        let y = (f64::from(first) * self.source_pixels_per_row) as u32;
+        // The first row holds fewer source pixels when the heading starts lower.
+        let boundary = |row| {
+            ((f64::from(row) * self.source_pixels_per_row) as u32).saturating_sub(self.offset_y)
+        };
+        let y = boundary(first);
         let end = if first + count == self.rows {
             height
         } else {
-            (f64::from(first + count) * self.source_pixels_per_row) as u32
+            boundary(first + count)
         };
         let crop = SourceRows { y, height: end - y };
         let scale = match self.scale {
@@ -600,6 +629,25 @@ impl CellPixels {
         (width > 0 && height > 0).then_some(Self { width, height })
     }
 
+    pub fn heading_fit(self, height: u32, before_paragraph: bool) -> ImageFit {
+        let gap = if before_paragraph {
+            self.height.div_ceil(2)
+        } else {
+            0
+        };
+        let rows = (height + gap).div_ceil(self.height);
+        ImageFit {
+            rows: rows as u16,
+            offset_y: if before_paragraph {
+                rows * self.height - height - gap
+            } else {
+                0
+            },
+            source_pixels_per_row: f64::from(self.height),
+            scale: None,
+        }
+    }
+
     /// Decide how many rows to reserve and which axis, if any, limits the image.
     pub fn fit(self, width: u32, height: u32, area: CellSize) -> ImageFit {
         let natural_cols = f64::from(width) / f64::from(self.width);
@@ -618,6 +666,7 @@ impl CellPixels {
             (1.0, None)
         };
         ImageFit {
+            offset_y: 0,
             source_pixels_per_row: f64::from(self.height) / factor,
             rows: ((natural_rows * factor).ceil() as u16).clamp(1, rows),
             scale,
@@ -658,7 +707,7 @@ mod kitty_tests {
 
     #[test]
     fn display_transmits_and_displays() {
-        let s = kitty_display(b"\x89PNG\r\n", None);
+        let s = kitty_display(b"\x89PNG\r\n", None, None);
         assert!(s.starts_with("\x1b_Gf=100,a=T,q=2"));
         assert!(s.ends_with("\x1b\\"));
     }
@@ -675,7 +724,7 @@ mod kitty_tests {
             let fit = pixels.fit(width, height, area);
             assert_eq!(fit.rows, rows);
             assert_eq!(fit.scale, scale);
-            let display = kitty_display(b"png", fit.scale);
+            let display = kitty_display(b"png", fit.scale, None);
             assert!(display.starts_with(&format!("\x1b_Gf=100,a=T,q=2,m=0{kitty_size};")));
         }
     }
@@ -696,7 +745,7 @@ mod kitty_tests {
     #[test]
     fn place_produces_cursor_move_then_a_eq_p() {
         let mut buf = Vec::new();
-        place(&mut buf, 7, 3, 5, None, None).unwrap();
+        place(&mut buf, 7, 3, 5, None, None, 0).unwrap();
         let s = String::from_utf8(buf).unwrap();
         // Cursor move is 1-indexed (row+1, col+1), then place by image and
         // placement id with C=1 so kitty doesn't advance the cursor.
@@ -729,25 +778,51 @@ mod heading_cache_tests {
     fn render_heading_is_cached_keyed_by_level_theme_font_text() {
         let cfg = Config::default();
         let fp = font_fingerprint(&cfg);
+        let color = |theme: Theme| style::heading_style(1, theme.into()).color;
         // A unique string so this test never aliases another's cache entry.
         let text = "Heading Cache Probe — δοκιμή 测试";
 
-        let first = render_heading(text, 1, &cfg, Theme::Dark).expect("heading should render");
+        let first =
+            render_heading(text, 1, &cfg, Theme::Dark.into()).expect("heading should render");
 
-        // The (level, theme, font, text) key is now memoized.
+        // The requested style and text are now cached.
         {
             let map = HEADING_CACHE.get().unwrap().lock().unwrap();
-            assert!(map.contains_key(&(1u8, Theme::Dark, fp.clone(), text.to_owned())));
+            assert!(map.contains_key(&(
+                1u8,
+                Theme::Dark,
+                color(Theme::Dark),
+                fp.clone(),
+                text.to_owned()
+            )));
         }
 
         // A second call returns the identical bytes (served from cache).
-        let second = render_heading(text, 1, &cfg, Theme::Dark).expect("heading should render");
+        let second =
+            render_heading(text, 1, &cfg, Theme::Dark.into()).expect("heading should render");
         assert_eq!(first, second, "cached render must be byte-identical");
 
         // Theme is part of the key: a different theme is a distinct entry.
-        let _light = render_heading(text, 1, &cfg, Theme::Light).expect("heading should render");
+        let _light =
+            render_heading(text, 1, &cfg, Theme::Light.into()).expect("heading should render");
         let map = HEADING_CACHE.get().unwrap().lock().unwrap();
-        assert!(map.contains_key(&(1u8, Theme::Light, fp, text.to_owned())));
+        assert!(map.contains_key(&(1u8, Theme::Light, color(Theme::Light), fp, text.to_owned())));
+    }
+
+    #[test]
+    fn cached_subheadings_use_the_effective_color() {
+        let cfg = Config::default();
+        let render = |theme| {
+            let (png, ..) = render_heading("Contrast", 2, &cfg, theme).unwrap();
+            image::load_from_memory(&png).unwrap().to_rgba8()
+        };
+        let dark = render(Theme::Dark.into());
+        let blue = render(ResolvedTheme {
+            base: Theme::Dark,
+            background: Some([0.0, 105.0 / 255.0, 132.0 / 255.0]),
+        });
+        assert!(dark.pixels().any(|p| p.0 == [0, 175, 255, 255]));
+        assert!(blue.pixels().any(|p| p.0 == [168, 228, 255, 255]));
     }
 
     #[test]
@@ -762,7 +837,7 @@ mod heading_cache_tests {
             .iter()
             .enumerate()
             .map(|(index, title)| {
-                let (png, _, _) = render_heading(title, index as u8 + 1, &cfg, Theme::Dark)
+                let (png, _, _) = render_heading(title, index as u8 + 1, &cfg, Theme::Dark.into())
                     .expect("heading should render");
                 image::load_from_memory_with_format(&png, ImageFormat::Png)
                     .expect("heading should be a valid PNG")

@@ -144,7 +144,7 @@ fn main() {
     let (Width(cols), Height(rows)) = terminal_size().unwrap_or((Width(80), Height(24)));
     let screen = render::CellSize { cols, rows };
 
-    let colors = crate::style::Colors::for_theme(theme);
+    let colors = crate::style::Colors::for_theme(theme.base);
 
     // iTerm2 ignores the Kitty `q=2` response-suppression flag and sends OK
     // ACKs anyway; disable ECHO there so they don't leak to the screen. Other
@@ -227,10 +227,10 @@ fn restore_termios(saved: &libc::termios) {
     }
 }
 
-fn resolve_theme(cli: Option<ThemeChoice>, config: Option<ThemeChoice>) -> theme::Theme {
+fn resolve_theme(cli: Option<ThemeChoice>, config: Option<ThemeChoice>) -> theme::ResolvedTheme {
     match cli.or(config).unwrap_or(ThemeChoice::Auto) {
-        ThemeChoice::Dark => theme::Theme::Dark,
-        ThemeChoice::Light => theme::Theme::Light,
+        ThemeChoice::Dark => theme::Theme::Dark.into(),
+        ThemeChoice::Light => theme::Theme::Light.into(),
         ThemeChoice::Auto => theme::detect(),
     }
 }
