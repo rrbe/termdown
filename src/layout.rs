@@ -7,7 +7,7 @@ use two_face::theme::{EmbeddedLazyThemeSet, EmbeddedThemeName};
 
 use crate::config::Config;
 use crate::frontmatter::{self, MetadataInfo};
-use crate::render::DocumentImage;
+use crate::render::{CellPixels, DocumentImage};
 use crate::theme::{ResolvedTheme, Theme};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,12 +23,39 @@ pub struct RenderedDoc {
 }
 
 impl RenderedDoc {
+    /// Images are assigned consecutive IDs, offset when a document joins TUI history.
+    pub fn image(&self, id: u32) -> Option<&DocumentImage> {
+        let index = id.checked_sub(self.images.first()?.id)?;
+        self.images.get(index as usize)
+    }
+
     /// Preserve logical indices even when the image layout includes the gap.
-    pub fn display_lines(&self, has_cell_pixels: bool) -> impl Iterator<Item = (usize, &Line)> {
+    pub fn display_lines(
+        &self,
+        pixels: Option<CellPixels>,
+        cols: u16,
+    ) -> impl Iterator<Item = (usize, &Line)> {
         self.lines
             .iter()
             .enumerate()
-            .filter(move |(_, line)| !has_cell_pixels || !matches!(line.kind, LineKind::HeadingGap))
+            .filter(move |&(index, line)| match (pixels, &line.kind) {
+                (Some(_), LineKind::HeadingGap) => false,
+                (Some(cell), LineKind::BeforeH3) => !self.h3_supplies_gap(index + 1, cell, cols),
+                _ => true,
+            })
+    }
+
+    // Between paragraphs, count the space above an H3 image toward the
+    // separator. Keep at least half a row on each side of the heading.
+    fn h3_supplies_gap(&self, index: usize, cell: CellPixels, cols: u16) -> bool {
+        let LineKind::Heading { id: Some(id), .. } = self.lines[index].kind else {
+            return false;
+        };
+        self.heading_before_paragraph(index)
+            && self.image(id).is_some_and(|img| {
+                let height = img.height_at_width(cell.width_for(cols));
+                cell.heading_fit(height, true).offset_y >= cell.height.div_ceil(2)
+            })
     }
 
     pub fn heading_before_paragraph(&self, index: usize) -> bool {
@@ -70,6 +97,8 @@ pub enum LineKind {
     Table,
     HorizontalRule,
     Blank,
+    /// Separator between a regular paragraph and a third-level heading.
+    BeforeH3,
     /// Separator between a rasterized heading and a regular paragraph.
     HeadingGap,
 }
@@ -82,7 +111,6 @@ pub enum Span {
     },
     HeadingImage {
         id: u32,
-        px_height: u32,
     },
     Link {
         content: String,
@@ -139,6 +167,7 @@ pub fn build(md: &str, config: &Config, theme: ResolvedTheme, render_mermaid: bo
     let mut style = Style::default();
     let mut pending_link_url: Option<String> = None;
     let mut heading_level: u8 = 0;
+    let mut paragraph_end = None;
     let mut heading_text = String::new();
     let mut images: Vec<DocumentImage> = Vec::new();
     let mut headings: Vec<HeadingEntry> = Vec::new();
@@ -177,7 +206,11 @@ pub fn build(md: &str, config: &Config, theme: ResolvedTheme, render_mermaid: bo
     while let Some(event) = parser.next() {
         match event {
             Event::Start(Tag::Heading { level, .. }) => {
+                let gap = lines.len();
                 push_block_gap(&mut lines);
+                if level == pulldown_cmark::HeadingLevel::H3 && paragraph_end == Some(gap) {
+                    lines[gap].kind = LineKind::BeforeH3;
+                }
                 heading_level = match level {
                     pulldown_cmark::HeadingLevel::H1 => 1,
                     pulldown_cmark::HeadingLevel::H2 => 2,
@@ -243,6 +276,9 @@ pub fn build(md: &str, config: &Config, theme: ResolvedTheme, render_mermaid: bo
                     LineKind::Body
                 };
                 if !spans.is_empty() {
+                    if matches!(kind, LineKind::Body) {
+                        paragraph_end = Some(lines.len() + 1);
+                    }
                     lines.push(Line {
                         spans: std::mem::take(&mut spans),
                         kind,
@@ -683,7 +719,7 @@ pub fn build(md: &str, config: &Config, theme: ResolvedTheme, render_mermaid: bo
                 lines[p.line_index + 1].kind = LineKind::HeadingGap;
             }
             let line = &mut lines[p.line_index];
-            line.spans = vec![Span::HeadingImage { id, px_height }];
+            line.spans = vec![Span::HeadingImage { id }];
             line.kind = LineKind::Heading {
                 level: p.level,
                 id: Some(id),
@@ -1195,12 +1231,12 @@ mod tests {
         for prefix in ["#", "##", "###"] {
             let doc = build_plain(&format!("{prefix} Title\n\nParagraph\n\n## Next"));
             let indices = |pixels| {
-                doc.display_lines(pixels)
+                doc.display_lines(pixels, 80)
                     .map(|(i, _)| i)
                     .collect::<Vec<_>>()
             };
-            assert_eq!(indices(true), [0, 2, 3, 4]);
-            assert_eq!(indices(false), [0, 1, 2, 3, 4]);
+            assert_eq!(indices(Some(CellPixels::default())), [0, 2, 3, 4]);
+            assert_eq!(indices(None), [0, 1, 2, 3, 4]);
             assert_eq!(doc.headings[1].line_index, 4);
         }
         for next in [
@@ -1211,7 +1247,35 @@ mod tests {
             "<div>html</div>",
         ] {
             let doc = build_plain(&format!("## Title\n\n{next}"));
-            assert_eq!(doc.display_lines(true).count(), doc.lines.len(), "{next}");
+            assert_eq!(
+                doc.display_lines(Some(CellPixels::default()), 80).count(),
+                doc.lines.len(),
+                "{next}"
+            );
+        }
+    }
+
+    #[test]
+    fn h3_keeps_the_separator_after_other_blocks() {
+        let cell = CellPixels {
+            width: 16,
+            height: 40,
+        };
+        for first in [
+            "<div>Intro</div>",
+            "- item",
+            "> note",
+            "## Section",
+            "```\ncode\n```",
+        ] {
+            let mut doc = build_plain(&format!("{first}\n\n### Title\n\nBody"));
+            let heading = doc.headings.last().unwrap().line_index;
+            doc.images.last_mut().unwrap().px_height = 61;
+            assert!(
+                doc.display_lines(Some(cell), 80)
+                    .any(|(i, _)| i == heading - 1),
+                "{first}"
+            );
         }
     }
 

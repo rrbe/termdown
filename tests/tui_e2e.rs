@@ -26,6 +26,10 @@ fn size(rows: u16, cols: u16, cell_height: u16) -> PtySize {
 
 impl Terminal {
     fn open(markdown: &str, size: PtySize) -> Self {
+        Self::open_in(markdown, size, "kitty")
+    }
+
+    fn open_in(markdown: &str, size: PtySize, program: &str) -> Self {
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(directory.path().join("doc.md"), markdown).unwrap();
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_termdown"));
@@ -33,7 +37,7 @@ impl Terminal {
         command.cwd(directory.path());
         command.env("XDG_CONFIG_HOME", directory.path());
         command.env("TERM", "xterm-kitty");
-        command.env("TERM_PROGRAM", "kitty");
+        command.env("TERM_PROGRAM", program);
         command.env_remove("TMUX");
         command.env_remove("STY");
 
@@ -83,10 +87,19 @@ impl Terminal {
             let next = self.output.recv_timeout(remaining).unwrap_or_else(|e| {
                 panic!("{condition}: {e}\n{}", self.parser.screen().contents())
             });
-            let start = self.bytes.len().saturating_sub(3);
+            let start = self.bytes.len();
             self.bytes.extend_from_slice(&next);
-            if self.bytes[start..].windows(4).any(|s| s == b"\x1b[6n") {
-                self.send(b"\x1b[1;1R");
+            for (request, reply) in [
+                (b"\x1b[6n".as_slice(), b"\x1b[1;1R".as_slice()),
+                // Ghostty, 57 x 21 cells in a padded 984 x 844 pixel window.
+                (b"\x1b[16t", b"\x1b[6;39;17t"),
+            ] {
+                if self.bytes[start.saturating_sub(request.len() - 1)..]
+                    .windows(request.len())
+                    .any(|s| s == request)
+                {
+                    self.send(reply);
+                }
             }
             self.parser.process(&next);
             assert!(
@@ -297,4 +310,65 @@ fn resized_heading_reserves_the_same_rows_as_a_fresh_open() {
             && !t.parser.screen().hide_cursor()
             && t.parser.screen().cursor_position() == (23, 4)
     });
+}
+
+#[test]
+fn headings_fit_the_body_when_contents_opens_and_closes() {
+    use base64::Engine;
+
+    let mut term = Terminal::open(
+        "## A long heading that must shrink to fit the available space\n\nBody",
+        size(18, 80, 20),
+    );
+    for (keys, width) in [("", 640u32), ("t", 400), ("t", 640)] {
+        if !keys.is_empty() {
+            term.bytes.clear();
+            term.send(keys.as_bytes());
+        }
+        term.wait("heading placed", |t| {
+            String::from_utf8_lossy(&t.bytes).contains("a=p,i=1,p=1")
+        });
+        let output = String::from_utf8_lossy(&term.bytes);
+        let (_, upload) = output.split_once("a=t,i=1,").unwrap();
+        let (_, payload) = upload.split_once(';').unwrap();
+        let header = base64::engine::general_purpose::STANDARD
+            .decode(&payload[..32])
+            .unwrap();
+        assert_eq!(&header[16..20], &width.to_be_bytes());
+        let height = u32::from_be_bytes(header[20..24].try_into().unwrap());
+        let row = (0..17)
+            .find(|&row| term.row(row).ends_with("Body"))
+            .unwrap();
+        assert_eq!(u32::from(row), (height + 10).div_ceil(20));
+    }
+}
+
+#[test]
+fn padded_ghostty_window_uses_the_reported_cell_size() {
+    let placement = |term: &mut Terminal| {
+        term.wait("heading placed", |t| {
+            String::from_utf8_lossy(&t.bytes)
+                .split_once("a=p,i=1,p=1")
+                .is_some_and(|(_, opts)| opts.contains(';'))
+        });
+        let output = String::from_utf8_lossy(&term.bytes);
+        let (_, options) = output.split_once("a=p,i=1,p=1").unwrap();
+        options.split_once(';').unwrap().0.to_owned()
+    };
+    let doc = "## Start\n\nBody";
+    let mut screen = size(21, 57, 39);
+    screen.pixel_width = 969;
+    let reference = placement(&mut Terminal::open(doc, screen));
+    screen.pixel_width = 984;
+    screen.pixel_height = 844;
+    let mut term = Terminal::open_in(doc, screen, "ghostty");
+    assert_eq!(placement(&mut term), reference);
+
+    // Resizing with the same font should leave input to the event loop.
+    term.bytes.clear();
+    screen.cols = 55;
+    screen.pixel_width = 950;
+    term.resize(screen);
+    assert_eq!(placement(&mut term), reference);
+    assert!(!String::from_utf8_lossy(&term.bytes).contains("\x1b[16t"));
 }

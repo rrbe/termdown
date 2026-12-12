@@ -3,7 +3,7 @@
 //! Logical lines are split into width-aware visual lines for display.
 
 use crate::layout::{Line, LineKind, RenderedDoc, Span};
-use crate::render::{CellPixels, CellSize, ImageFit, ImageScale};
+use crate::render::{CellMetrics, CellSize, ImageFit, ImageScale};
 
 /// Sentinel `logical_index` for VisualLines that don't map to any `doc.lines`
 /// entry — the metadata block's rows and its trailing blank. Using `usize::MAX`
@@ -42,11 +42,11 @@ pub struct Viewport {
     pub top: usize,
     pub height: u16,
     pub width: u16,
-    pub cell_pixels: Option<CellPixels>,
+    pub cell_pixels: CellMetrics,
     anchor: Option<VisualLine>,
     selected_heading: Option<usize>,
     visual_lines: Vec<VisualLine>,
-    cached_area: Option<(CellSize, Option<CellPixels>)>,
+    cached_area: Option<(CellSize, CellMetrics)>,
     cache_metadata_expanded: bool,
     cache_metadata_shown: bool,
 }
@@ -57,7 +57,7 @@ impl Viewport {
             top: 0,
             height,
             width,
-            cell_pixels: None,
+            cell_pixels: CellMetrics::default(),
             anchor: None,
             selected_heading: None,
             visual_lines: Vec::new(),
@@ -76,8 +76,15 @@ impl Viewport {
 
     pub fn diagram_fit(&self, width: u32, height: u32) -> ImageFit {
         self.cell_pixels
+            .diagram
             .unwrap_or_default()
             .fit(width, height, self.area())
+    }
+
+    pub fn heading_width(&self) -> Option<u32> {
+        self.cell_pixels
+            .heading
+            .map(|cell| cell.width_for(self.width))
     }
 
     pub fn image(&self, doc: &RenderedDoc, index: usize) -> Option<(u32, u32, ImageFit)> {
@@ -86,12 +93,14 @@ impl Viewport {
             LineKind::Mermaid {
                 id, width, height, ..
             } => Some((id, height, self.diagram_fit(width, height))),
-            LineKind::Heading { level, .. } => {
-                let [Span::HeadingImage { id, px_height }] = line.spans.as_slice() else {
-                    return None;
-                };
-                let fit = if let Some(cell) = self.cell_pixels {
-                    cell.heading_fit(*px_height, doc.heading_before_paragraph(index))
+            LineKind::Heading {
+                level,
+                id: Some(id),
+            } => {
+                let img = doc.image(id)?;
+                let height = img.height_at_width(self.heading_width().unwrap_or(img.px_width));
+                let fit = if let Some(cell) = self.cell_pixels.heading {
+                    cell.heading_fit(height, doc.heading_before_paragraph(index))
                 } else {
                     let rows = match level {
                         1 => 6,
@@ -101,11 +110,11 @@ impl Viewport {
                     ImageFit {
                         offset_y: 0,
                         rows,
-                        source_pixels_per_row: f64::from(*px_height) / f64::from(rows),
+                        source_pixels_per_row: f64::from(height) / f64::from(rows),
                         scale: Some(ImageScale::Rows(rows)),
                     }
                 };
-                Some((*id, *px_height, fit))
+                Some((id, height, fit))
             }
             _ => None,
         }
@@ -324,7 +333,7 @@ fn wrap_all(doc: &RenderedDoc, viewport: &Viewport) -> Vec<VisualLine> {
     let max = usize::from(viewport.width);
 
     let mut out = Vec::with_capacity(doc.lines.len());
-    for (li, line) in doc.display_lines(viewport.cell_pixels.is_some()) {
+    for (li, line) in doc.display_lines(viewport.cell_pixels.heading, viewport.width) {
         // Reserve the same row count used by the graphics placements.
         if let Some((_, _, fit)) = viewport.image(doc, li) {
             for image_row in 0..fit.rows {
@@ -340,6 +349,7 @@ fn wrap_all(doc: &RenderedDoc, viewport: &Viewport) -> Vec<VisualLine> {
         }
         match line.kind {
             LineKind::Blank
+            | LineKind::BeforeH3
             | LineKind::HeadingGap
             | LineKind::Heading { .. }
             | LineKind::HorizontalRule

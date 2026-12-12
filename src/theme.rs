@@ -37,63 +37,7 @@ impl From<Theme> for ResolvedTheme {
 /// Returns `Dark` if detection fails for any reason.
 #[cfg(unix)]
 pub fn detect() -> ResolvedTheme {
-    use std::io::{Read, Write};
-    use std::os::unix::io::AsRawFd;
-
-    // Open the controlling terminal directly — works even when stdin is piped.
-    let mut tty = match std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open("/dev/tty")
-    {
-        Ok(f) => f,
-        Err(_) => return Theme::Dark.into(),
-    };
-
-    let fd = tty.as_raw_fd();
-
-    // Save terminal state and switch to raw mode for reading the response.
-    let mut saved: libc::termios = unsafe { std::mem::zeroed() };
-    unsafe {
-        libc::tcgetattr(fd, &mut saved);
-    }
-    let mut raw = saved;
-    raw.c_lflag &= !(libc::ICANON | libc::ECHO);
-    raw.c_cc[libc::VMIN] = 0;
-    raw.c_cc[libc::VTIME] = 1; // 100 ms inter-byte timeout
-    unsafe {
-        libc::tcsetattr(fd, libc::TCSANOW, &raw);
-    }
-
-    // Send OSC 11 query (request background color).
-    let _ = tty.write_all(b"\x1b]11;?\x1b\\");
-    let _ = tty.flush();
-
-    // Read response — terminals reply with something like:
-    //   \x1b]11;rgb:RRRR/GGGG/BBBB\x1b\\
-    let mut buf = [0u8; 64];
-    let mut response = Vec::new();
-    let start = std::time::Instant::now();
-
-    while start.elapsed() < std::time::Duration::from_millis(200) {
-        match tty.read(&mut buf) {
-            Ok(0) => break,
-            Ok(n) => {
-                response.extend_from_slice(&buf[..n]);
-                // Complete when we see String Terminator or BEL.
-                if response.ends_with(b"\x1b\\") || response.contains(&0x07) {
-                    break;
-                }
-            }
-            Err(_) => break,
-        }
-    }
-
-    // Restore terminal state.
-    unsafe {
-        libc::tcsetattr(fd, libc::TCSANOW, &saved);
-    }
-
+    let response = crate::query_terminal(b"\x1b]11;?\x1b\\", b"\x07\\");
     parse_osc11_response(&response)
 }
 

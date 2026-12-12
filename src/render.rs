@@ -542,13 +542,39 @@ pub fn delete_all_for_client<W: Write>(w: &mut W) -> std::io::Result<()> {
 
 /// PNG data and pixel dimensions for a document image.
 /// Stored by id in `RenderedDoc` and transmitted to the terminal
-/// once per TUI session (or emitted directly when cat mode writes to a TTY).
+/// when visible (or emitted directly when cat mode writes to a TTY).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DocumentImage {
     pub id: u32,
     pub png: Vec<u8>,
     pub px_width: u32,
     pub px_height: u32,
+}
+
+impl DocumentImage {
+    pub fn height_at_width(&self, width: u32) -> u32 {
+        if self.px_width <= width {
+            return self.px_height;
+        }
+        let ratio = f64::from(width) / f64::from(self.px_width);
+        ((f64::from(self.px_height) * ratio).round() as u32).max(1)
+    }
+
+    /// iTerm2 drops column-only placements. Send the actual display pixels
+    /// so that row layout, offsets and scrolling all use the same dimensions.
+    pub fn png_at_width(&self, width: u32) -> image::ImageResult<std::borrow::Cow<'_, [u8]>> {
+        if self.px_width <= width {
+            return Ok(std::borrow::Cow::Borrowed(&self.png));
+        }
+        let image = image::load_from_memory_with_format(&self.png, ImageFormat::Png)?.resize_exact(
+            width,
+            self.height_at_width(width),
+            image::imageops::FilterType::Triangle,
+        );
+        let mut png = Vec::new();
+        image.write_to(&mut std::io::Cursor::new(&mut png), ImageFormat::Png)?;
+        Ok(std::borrow::Cow::Owned(png))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -621,12 +647,72 @@ impl Default for CellPixels {
     }
 }
 
+/// Diagrams keep the PTY dimensions. Headings can use a more precise
+/// character cell when the window size includes partial rows or columns.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct CellMetrics {
+    pub heading: Option<CellPixels>,
+    pub diagram: Option<CellPixels>,
+}
+
+impl CellMetrics {
+    pub fn query(previous: Option<CellPixels>) -> Self {
+        let window = crossterm::terminal::window_size().ok();
+        let diagram = window.as_ref().and_then(|ws| {
+            let width = u32::from(ws.width).checked_div(u32::from(ws.columns))?;
+            let height = u32::from(ws.height).checked_div(u32::from(ws.rows))?;
+            (width > 0 && height > 0).then_some(CellPixels { width, height })
+        });
+        let heading = CellPixels::ghostty_cell(window.as_ref(), previous).or(diagram);
+        Self { heading, diagram }
+    }
+}
+
 impl CellPixels {
-    pub fn query() -> Option<Self> {
-        let ws = crossterm::terminal::window_size().ok()?;
-        let width = u32::from(ws.width).checked_div(u32::from(ws.columns))?;
-        let height = u32::from(ws.height).checked_div(u32::from(ws.rows))?;
+    fn ghostty_cell(
+        window: Option<&crossterm::terminal::WindowSize>,
+        previous: Option<Self>,
+    ) -> Option<Self> {
+        // Ghostty reports physical pixels. iTerm2 reports logical points
+        // for CSI 16 t, so it should keep using the PTY dimensions.
+        if !std::env::var("TERM_PROGRAM").is_ok_and(|name| name.eq_ignore_ascii_case("ghostty"))
+            || !crate::supports_kitty_graphics()
+        {
+            return None;
+        }
+        if let Some(cell) = previous {
+            // Window resizing leaves the font unchanged as long as a cell
+            // of this size still accounts for every row and column.
+            if window.is_some_and(|ws| {
+                u32::from(ws.width) / cell.width == u32::from(ws.columns)
+                    && u32::from(ws.height) / cell.height == u32::from(ws.rows)
+            }) {
+                return Some(cell);
+            }
+            // Leave pending keys to the event loop during a font change.
+            if crossterm::event::poll(std::time::Duration::ZERO).unwrap_or(false) {
+                return None;
+            }
+        }
+        #[cfg(unix)]
+        {
+            Self::from_cell_report(&crate::query_terminal(b"\x1b[16t", b"t"))
+        }
+        #[cfg(not(unix))]
+        None
+    }
+
+    #[cfg(unix)]
+    fn from_cell_report(report: &[u8]) -> Option<Self> {
+        let (_, size) = std::str::from_utf8(report).ok()?.rsplit_once("\x1b[6;")?;
+        let (height, width) = size.strip_suffix('t')?.split_once(';')?;
+        let width = u32::from(width.parse::<u16>().ok()?);
+        let height = u32::from(height.parse::<u16>().ok()?);
         (width > 0 && height > 0).then_some(Self { width, height })
+    }
+
+    pub fn width_for(self, cols: u16) -> u32 {
+        self.width * u32::from(cols.max(1))
     }
 
     pub fn heading_fit(self, height: u32, before_paragraph: bool) -> ImageFit {

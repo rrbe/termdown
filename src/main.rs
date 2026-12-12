@@ -206,6 +206,50 @@ fn is_iterm2() -> bool {
         .unwrap_or(false)
 }
 
+/// Query the controlling terminal even with piped stdin. Stop at the reply
+/// terminator so a following keystroke stays available to the TUI.
+#[cfg(unix)]
+fn query_terminal(request: &[u8], terminators: &[u8]) -> Vec<u8> {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+
+    let mut response = Vec::new();
+    let Ok(mut tty) = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+    else {
+        return response;
+    };
+    let fd = tty.as_raw_fd();
+    let mut saved = unsafe { std::mem::zeroed() };
+    if unsafe { libc::tcgetattr(fd, &mut saved) } != 0 {
+        return response;
+    }
+    let mut raw = saved;
+    raw.c_lflag &= !(libc::ICANON | libc::ECHO);
+    raw.c_cc[libc::VMIN] = 0;
+    raw.c_cc[libc::VTIME] = 1; // 100 ms inter-byte timeout
+    if unsafe { libc::tcsetattr(fd, libc::TCSANOW, &raw) } != 0 {
+        return response;
+    }
+
+    if tty.write_all(request).is_ok() {
+        let start = std::time::Instant::now();
+        let mut byte = [0];
+        while start.elapsed() < std::time::Duration::from_millis(200)
+            && tty.read(&mut byte).ok() == Some(1)
+        {
+            response.push(byte[0]);
+            if terminators.contains(&byte[0]) {
+                break;
+            }
+        }
+    }
+    unsafe { libc::tcsetattr(fd, libc::TCSANOW, &saved) };
+    response
+}
+
 #[cfg(unix)]
 fn disable_echo() -> libc::termios {
     // SAFETY: tcgetattr/tcsetattr are standard POSIX calls on valid fd.
