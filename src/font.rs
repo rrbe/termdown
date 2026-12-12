@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use ab_glyph::{Font, FontRef, GlyphId};
 use font_kit::family_name::FamilyName;
@@ -62,10 +62,13 @@ fn preferred_cjk_families() -> &'static [&'static str] {
     }
 }
 
+#[cfg(target_os = "macos")]
+const APPLE_COLOR_EMOJI: &str = "Apple Color Emoji";
+
 fn preferred_emoji_families() -> &'static [&'static str] {
     #[cfg(target_os = "macos")]
     {
-        &["Apple Color Emoji", "Apple Symbols", "Symbol"]
+        &[APPLE_COLOR_EMOJI, "Apple Symbols", "Symbol"]
     }
     #[cfg(target_os = "linux")]
     {
@@ -219,19 +222,45 @@ fn load_from_handle(handle: &Handle) -> Option<FontRef<'static>> {
         }
         Handle::Memory { bytes, font_index } => {
             let key = format!("mem:{}:{}", bytes.as_ptr() as usize, font_index);
-            let data = if let Some(existing) = map.get(&key) {
-                *existing
-            } else {
-                let leaked: &'static [u8] = Box::leak(bytes.to_vec().into_boxed_slice());
-                map.insert(key, leaked);
-                leaked
-            };
+            // Keep the original buffer alive for both FontRef and the pointer key.
+            let data = map
+                .entry(key)
+                .or_insert_with(|| Box::leak(Box::new(Arc::clone(bytes))).as_slice());
             FontRef::try_from_slice_and_index(data, *font_index).ok()
         }
     }
 }
 
+// font-kit copies the whole collection while matching faces on macOS. Map the
+// system emoji collection so only pages needed for the chosen glyphs are read.
+#[cfg(target_os = "macos")]
+fn apple_color_emoji() -> Option<FontRef<'static>> {
+    use resvg::usvg::fontdb;
+    use std::sync::LazyLock;
+
+    type FaceData = (Arc<dyn AsRef<[u8]> + Send + Sync>, u32);
+    static FACE: LazyLock<Option<FaceData>> = LazyLock::new(|| {
+        let mut db = fontdb::Database::new();
+        db.load_font_file("/System/Library/Fonts/Apple Color Emoji.ttc")
+            .ok()?;
+        let id = db.query(&fontdb::Query {
+            families: &[fontdb::Family::Name(APPLE_COLOR_EMOJI)],
+            ..Default::default()
+        })?;
+        // SAFETY: This specific font is on the read-only macOS system volume.
+        unsafe { db.make_shared_face_data(id) }
+    });
+    let (bytes, index) = FACE.as_ref()?;
+    FontRef::try_from_slice_and_index(bytes.as_ref().as_ref(), *index).ok()
+}
+
 fn try_load(source: &SystemSource, family: &str, props: &Properties) -> Option<FontRef<'static>> {
+    #[cfg(target_os = "macos")]
+    if family == APPLE_COLOR_EMOJI {
+        if let Some(font) = apple_color_emoji() {
+            return Some(font);
+        }
+    }
     let handle = source
         .select_best_match(&[FamilyName::Title(family.to_string())], props)
         .ok()?;
@@ -394,6 +423,14 @@ mod tests {
             font.outline(glyph_id).is_some(),
             "fallback font should provide a renderable outline for 'A'"
         );
+    }
+
+    #[test]
+    fn memory_handle_shares_the_font_buffer() {
+        let bytes = Arc::new(FALLBACK_FONT.to_vec());
+        let handle = Handle::from_memory(Arc::clone(&bytes), 0);
+        let font = load_from_handle(&handle).unwrap();
+        assert_eq!(font.font_data().as_ptr(), bytes.as_ptr());
     }
 
     #[test]
