@@ -28,17 +28,14 @@ fn is_ignorable_format_char(ch: char) -> bool {
 fn measure_text(fonts: &FontSet, scale: PxScale, text: &str, tracking: f32) -> TextMetrics {
     let latin_s = fonts.latin.as_scaled(scale);
     let cjk_s = fonts.cjk.as_scaled(scale);
-    let emoji_s = fonts.emoji.as_ref().map(|font| font.as_scaled(scale));
-
-    // Use the tallest ascent and deepest descent across all loaded fonts.
-    let ascent = emoji_s
-        .as_ref()
-        .map(|font| latin_s.ascent().max(cjk_s.ascent()).max(font.ascent()))
-        .unwrap_or_else(|| latin_s.ascent().max(cjk_s.ascent()));
-    let descent = emoji_s
-        .as_ref()
-        .map(|font| latin_s.descent().min(cjk_s.descent()).min(font.descent()))
-        .unwrap_or_else(|| latin_s.descent().min(cjk_s.descent())); // descent is negative
+    // Use the same baseline regardless of the order headings render in.
+    let mut ascent = latin_s.ascent().max(cjk_s.ascent());
+    let mut descent = latin_s.descent().min(cjk_s.descent());
+    if let Some(font) = fonts.configured_emoji() {
+        let scaled = font.as_scaled(scale);
+        ascent = ascent.max(scaled.ascent());
+        descent = descent.min(scaled.descent());
+    }
 
     let chars: Vec<char> = text.chars().collect();
     let mut width = 0.0f32;
@@ -50,6 +47,8 @@ fn measure_text(fonts: &FontSet, scale: PxScale, text: &str, tracking: f32) -> T
 
         let glyph_font = fonts.for_char(ch);
         let scaled = glyph_font.font.as_scaled(scale);
+        ascent = ascent.max(scaled.ascent());
+        descent = descent.min(scaled.descent());
         width += scaled.h_advance(glyph_font.glyph_id);
         if tracking > 0.0 && i + 1 < chars.len() {
             width += tracking;

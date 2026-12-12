@@ -123,7 +123,8 @@ pub fn is_emoji_like(ch: char) -> bool {
 pub struct FontSet {
     pub latin: FontRef<'static>,
     pub cjk: FontRef<'static>,
-    pub emoji: Option<FontRef<'static>>,
+    emoji_family: Option<String>,
+    emoji: OnceLock<Option<FontRef<'static>>>,
 }
 
 pub struct GlyphFont<'a> {
@@ -152,47 +153,46 @@ impl FontSet {
         })
     }
 
-    /// Pick the best available font for a character based on script first,
-    /// then fall back across all configured heading fonts.
-    pub fn for_char(&self, ch: char) -> GlyphFont<'_> {
-        if is_emoji_like(ch) {
-            if let Some(font) = self
-                .emoji
-                .as_ref()
-                .and_then(|font| Self::try_font(font, ch))
-            {
-                return font;
-            }
-        }
-
-        if is_cjk(ch) {
-            if let Some(font) = Self::try_font(&self.cjk, ch) {
-                return font;
-            }
-            if let Some(font) = Self::try_font(&self.latin, ch) {
-                return font;
-            }
-        } else {
-            if let Some(font) = Self::try_font(&self.latin, ch) {
-                return font;
-            }
-            if let Some(font) = Self::try_font(&self.cjk, ch) {
-                return font;
-            }
-        }
-
-        if let Some(font) = self
-            .emoji
+    fn emoji_font(&self) -> Option<&FontRef<'static>> {
+        self.emoji
+            .get_or_init(|| {
+                resolve_optional_font(
+                    new_system_source().as_ref(),
+                    &Properties::default(),
+                    self.emoji_family.as_deref(),
+                    preferred_emoji_families(),
+                )
+            })
             .as_ref()
-            .and_then(|font| Self::try_font(font, ch))
-        {
-            return font;
-        }
+    }
 
-        GlyphFont {
+    /// A custom face contributes to heading height even in text-only titles.
+    pub fn configured_emoji(&self) -> Option<&FontRef<'static>> {
+        self.emoji_family.as_ref()?;
+        self.emoji_font()
+    }
+
+    /// Prefer emoji for symbols and keep it as the last fallback for missing text.
+    pub fn for_char(&self, ch: char) -> GlyphFont<'_> {
+        let (first, second) = if is_cjk(ch) {
+            (&self.cjk, &self.latin)
+        } else {
+            (&self.latin, &self.cjk)
+        };
+        let text = || Self::try_font(first, ch).or_else(|| Self::try_font(second, ch));
+        let emoji = || Self::try_font(self.emoji_font()?, ch);
+        let glyph = if is_emoji_like(ch) {
+            emoji().or_else(text)
+        } else if ch.is_whitespace() {
+            // Spaces have advance width but usually no outline or bitmap.
+            text()
+        } else {
+            text().or_else(emoji)
+        };
+        glyph.unwrap_or_else(|| GlyphFont {
             font: &self.latin,
             glyph_id: self.latin.glyph_id(ch),
-        }
+        })
     }
 }
 
@@ -345,11 +345,6 @@ fn resolve_font_set(config: &Config) -> Option<FontSet> {
         weight: Weight::BLACK,
         stretch: Stretch::NORMAL,
     };
-    let emoji_props = Properties {
-        style: Style::Normal,
-        weight: Weight::NORMAL,
-        stretch: Stretch::NORMAL,
-    };
 
     let latin = resolve_font(
         source.as_ref(),
@@ -365,14 +360,19 @@ fn resolve_font_set(config: &Config) -> Option<FontSet> {
         preferred_cjk_families(),
     )?;
 
-    let emoji = resolve_optional_font(
-        source.as_ref(),
-        &emoji_props,
-        config.font.heading.emoji.as_deref(),
-        preferred_emoji_families(),
-    );
-
-    Some(FontSet { latin, cjk, emoji })
+    // Naming the platform default explicitly should keep the same lazy path.
+    let emoji_family = config
+        .font
+        .heading
+        .emoji
+        .as_deref()
+        .filter(|name| Some(name) != preferred_emoji_families().first());
+    Some(FontSet {
+        latin,
+        cjk,
+        emoji_family: emoji_family.map(str::to_owned),
+        emoji: OnceLock::new(),
+    })
 }
 
 #[cfg(test)]
@@ -397,6 +397,16 @@ mod tests {
     }
 
     #[test]
+    fn plain_heading_with_spaces_keeps_emoji_unloaded() {
+        let fonts = resolve_font_set(&Config::default()).unwrap();
+        assert!(fonts.configured_emoji().is_none());
+        for ch in "Quick Start".chars() {
+            fonts.for_char(ch);
+        }
+        assert!(fonts.emoji.get().is_none());
+    }
+
+    #[test]
     fn emoji_font_prefers_renderable_emoji_glyph() {
         let config = Config::default();
         let fonts = get_fonts(&config).expect("fonts should resolve");
@@ -408,7 +418,7 @@ mod tests {
             "selected font should be able to render 😀"
         );
 
-        if let Some(emoji_font) = fonts.emoji.as_ref() {
+        if let Some(emoji_font) = fonts.emoji.get().expect("emoji lookup should have run") {
             assert!(
                 std::ptr::eq(glyph.font, emoji_font),
                 "emoji-like code points should prefer the emoji font when available"
