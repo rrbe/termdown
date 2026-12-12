@@ -1,139 +1,94 @@
 # Termdown
 
-[English](README.md)
+[English](README.md) · [使用指南](docs/USAGE_CN.md) · [项目概览](docs/OVERVIEW.md)
 
-termdown 基于 Kitty 图形协议，在终端中以大字体标题渲染 Markdown，提供更接近 GUI Markdown 阅读器的阅读体验。
+Termdown 是一款终端 Markdown 阅读器，支持大字号标题、代码高亮和 Mermaid 图表。
+<br><br>
+<img src="docs/screenshots/termdown_render_cn_demo.png" width="680" alt="在 Ghostty 中用 Termdown 查看 Mermaid 流程图和预览 README 的命令">
 
-<table>
-<tr>
-<td><img src="https://raw.githubusercontent.com/rrbe/termdown/master/docs/screenshots/termdown_render_cn_demo.png" width="380" alt="termdown 渲染中文 README" /></td>
-<td><img src="https://raw.githubusercontent.com/rrbe/termdown/master/docs/screenshots/termdown_render_en_tui_demo.png" width="380" alt="termdown 在 TUI 模式下渲染英文 README" /></td>
-</tr>
-</table>
+## 快速上手
 
-## 功能
+请使用支持 Kitty 图形协议的终端，如 [Ghostty](https://ghostty.org)、[kitty](https://sw.kovidgoyal.net/kitty/) 或 [iTerm2](https://iterm2.com)。
 
-termdown 将 H1-H3 标题栅格化为 PNG 图片，通过 Kitty 图形协议直接绘制到终端。提供两种使用模式：
-
-- **交互式 TUI**（默认）—— `termdown README.md`，提供类似 vim/less 的体验，支持翻页、搜索、查看目录和链接跳转，适合阅读较长文档。
-- **直接输出** —— `termdown --cat README.md`，像 `cat` 一样直接输出渲染后的 Markdown，适合查看短文档；通过管道或重定向输出时，标题使用文本而不是 Kitty 图片。
-
-H4-H6 标题始终以 ANSI 粗体文本渲染，不再模拟更多字号和字重，以免损害终端中的可读性。
-
-在支持 Kitty 图形协议的终端中，`mermaid` 代码块里的流程图、时序图等会在 TUI 和 `--cat` 模式中显示为图片。图表跟随所选主题，并按可用区域等比缩放。管道、重定向和渲染失败时会显示 Mermaid 源码。
-
-## 安装
-
-### Cargo
+可以[下载预编译版本](https://github.com/rrbe/termdown/releases/latest)，也可以用 Cargo 安装（需要 Rust 1.95 或更高版本）。
 
 ```sh
 cargo install termdown
 ```
 
-安装到 `~/.cargo/bin/`。需要 Rust 1.95+。
+在项目根目录打开 README，默认进入交互式阅读界面。
 
-### 脚本安装
+```sh
+termdown README.md
+```
 
-**macOS / Linux：**
+- 按 `t` 查看目录，按 `]` 跳到下一个标题。
+- 按 `/` 搜索，按 `n` 跳到下一处匹配。
+- 按 `Enter` 打开链接。本地 Markdown 文件会在阅读器内打开。
+- 按 `?` 查看快捷键，按 `q` 退出。
+
+## 边写边预览
+
+在编辑器里修改 `README.md`，在旁边的终端窗口运行 Termdown。
+
+```sh
+termdown --watch README.md
+```
+
+每次保存后，预览会自动刷新，并保留当前阅读位置和搜索条件。
+
+## 直接输出
+
+使用 `--cat` 时，Termdown 打印渲染结果后就会退出。从标准输入读取内容时也会自动使用这个模式。
+
+```sh
+# 查看本地文件
+termdown --cat README.md
+
+# 查看上次提交的版本
+git show HEAD:README.md | termdown
+```
+
+在支持 Kitty 图形协议的终端中，交互式阅读和 `--cat` 都会放大一至三级标题，并将 `mermaid` 代码块渲染为图表。将输出传给其他命令或重定向到文件时，Termdown 会保留标题文字和 Mermaid 源码。
+
+## 自定义阅读界面
+
+Termdown 会根据终端背景色自动选择主题。运行 `termdown --theme light README.md` 可指定浅色主题，换成 `--theme dark` 可指定深色主题。
+
+在 `~/.config/termdown/config.toml` 中可以设置默认主题、标题字体和自动刷新等选项。完整设置见[配置示例](config.example.toml)，命令行选项可用 `termdown --help` 查看。
+
+## 其他安装方式
+
+**macOS 和 Linux**
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/rrbe/termdown/master/install.sh | bash
 ```
 
-默认装到 `/usr/local/bin`。可以用 `TERMDOWN_INSTALL_DIR` 覆盖安装目录。
+脚本默认安装到 `/usr/local/bin`。可以通过 `TERMDOWN_INSTALL_DIR` 指定其他目录。
 
-**Windows（PowerShell）：**
+**Windows（PowerShell）**
 
 ```powershell
 powershell -ExecutionPolicy Bypass -c "irm https://github.com/rrbe/termdown/releases/latest/download/termdown-installer.ps1 | iex"
 ```
 
-macOS/Linux 命令是一个兼容包装脚本：同时支持新的 cargo-dist archive
-布局和旧 archive 布局。Windows installer 在使用 cargo-dist 构建的
-release 中可用。**更新时重跑安装命令即可。**
+更新时重新运行安装脚本即可。手动安装所需的压缩包和 SHA-256 校验文件可在[发布页](https://github.com/rrbe/termdown/releases/latest)下载。
 
-或用 [`cargo-binstall`](https://github.com/cargo-bins/cargo-binstall)（直接拉预编译二进制，免编译）：
+**其他 Cargo 命令**
 
-```sh
-cargo binstall termdown
-```
-
-<details>
-<summary>手动下载</summary>
-
-```sh
-TARGET=aarch64-apple-darwin
-BASE="https://github.com/rrbe/termdown/releases/latest/download"
-
-curl -LO "${BASE}/termdown-${TARGET}.tar.xz"
-curl -LO "${BASE}/termdown-${TARGET}.tar.xz.sha256"
-shasum -a 256 -c "termdown-${TARGET}.tar.xz.sha256"
-
-tar xf "termdown-${TARGET}.tar.xz"
-sudo mv "termdown-${TARGET}/termdown" /usr/local/bin/
-```
-
-</details>
-
-### 源码安装
-
-```sh
-cargo install --git https://github.com/rrbe/termdown
-```
+- `cargo binstall termdown` 通过 [cargo-binstall](https://github.com/cargo-bins/cargo-binstall) 安装预编译版本。
+- `cargo install --git https://github.com/rrbe/termdown` 从最新源码构建并安装。
 
 ## 卸载
 
-如果是从 crates.io 安装：
+通过 Cargo 安装的版本，运行 `cargo uninstall termdown` 即可卸载。
+
+如果使用 macOS 或 Linux 安装脚本，下面的命令会卸载程序并保留配置。去掉 `TERMDOWN_KEEP_CONFIG=1` 会一并删除配置目录。
 
 ```sh
-cargo uninstall termdown
+curl -fsSL https://raw.githubusercontent.com/rrbe/termdown/master/uninstall.sh | TERMDOWN_KEEP_CONFIG=1 bash
 ```
-
-如果是通过 shell 安装脚本安装：
-
-```sh
-curl -fsSL https://raw.githubusercontent.com/rrbe/termdown/master/uninstall.sh | bash
-```
-
-手动清理：
-
-```sh
-rm $(which termdown)
-rm -rf ~/.config/termdown
-```
-
-## 使用
-
-```sh
-# 默认进入交互式 TUI
-termdown README.md
-
-# cat 风格纯输出（非交互、管道友好）
-termdown --cat README.md
-cat notes.md | termdown
-
-# 指定主题；查看帮助
-termdown --theme light README.md
-termdown --help
-
-# 实时预览：保存即重新渲染（在编辑器里改，在这里看）
-termdown --watch notes.md
-```
-
-## 文档
-
-- [使用指南](docs/USAGE_CN.md)
-- [项目概览](docs/OVERVIEW.md)
-- 配置和默认值：[`config.example.toml`](config.example.toml)
-- 配置文件：`~/.config/termdown/config.toml`
-
-## 终端支持
-
-需要支持 **Kitty 图形协议** 的终端，比如：
-
-- [Kitty](https://sw.kovidgoyal.net/kitty/)
-- [iTerm2](https://iterm2.com)
-- [Ghostty](https://ghostty.org)
 
 ## 许可证
 
