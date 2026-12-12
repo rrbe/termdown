@@ -47,6 +47,9 @@ termdown --cat README.md
 
 # 查看上次提交的版本
 git show HEAD:README.md | termdown
+
+# 按编辑器窗口宽度输出 ANSI 文本
+termdown --render --width 80 --theme dark < notes.md
 ```
 
 在支持 Kitty 图形协议的终端中，交互式阅读和 `--cat` 都会放大一至三级标题，并将 `mermaid` 代码块渲染为图表。将输出传给其他命令或重定向到文件时，Termdown 会保留标题文字和 Mermaid 源码。

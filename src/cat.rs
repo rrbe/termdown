@@ -120,58 +120,100 @@ pub fn print(doc: &RenderedDoc, screen: CellSize, colors: &Colors, config: &Conf
         wrap_width: is_tty.then_some(usize::from(screen.cols)),
     };
 
+    let _ = write_document(
+        &mut out,
+        doc,
+        usize::from(screen.cols),
+        colors,
+        config,
+        is_tty.then_some(screen),
+    );
+    let _ = out.inner.flush();
+}
+
+pub fn write_ansi<W: Write>(
+    writer: W,
+    doc: &RenderedDoc,
+    term_width: usize,
+    colors: &Colors,
+    config: &Config,
+) -> io::Result<()> {
+    let mut out = CatOutput {
+        inner: writer,
+        margin: b"",
+        wrap_width: None,
+    };
+    write_document(&mut out, doc, term_width, colors, config, None)
+}
+
+fn write_document<W: Write>(
+    out: &mut CatOutput<W>,
+    doc: &RenderedDoc,
+    term_width: usize,
+    colors: &Colors,
+    config: &Config,
+    image_area: Option<CellSize>,
+) -> io::Result<()> {
     if config.metadata.unwrap_or(true) {
         if let Some(meta) = &doc.metadata {
-            let summary = frontmatter::folded_summary(meta, usize::from(screen.cols));
-            let _ = out.line(&format!("{DIM_ON}{summary}{RESET}"));
-            let _ = out.line("");
+            let summary = frontmatter::folded_summary(meta, term_width);
+            out.line(&format!("{DIM_ON}{summary}{RESET}"))?;
+            out.line("")?;
         }
     }
 
-    let pixels = if is_tty && !doc.images.is_empty() {
+    let pixels = if image_area.is_some() && !doc.images.is_empty() {
         crate::terminal::cell_metrics(None)
     } else {
         CellMetrics::default()
     };
-    for (line_index, _) in doc.display_lines(pixels.heading, screen.cols) {
-        write_line(&mut out, doc, line_index, pixels, screen, colors);
+    let cols = image_area.map_or(0, |area| area.cols);
+    for (line_index, _) in doc.display_lines(pixels.heading, cols) {
+        write_line(
+            out,
+            doc,
+            line_index,
+            term_width,
+            image_area.map(|area| (area, pixels)),
+            colors,
+        )?;
     }
-    let _ = out.inner.flush();
+    Ok(())
 }
 
 fn write_line<W: Write>(
     out: &mut CatOutput<W>,
     doc: &RenderedDoc,
     line_index: usize,
-    pixels: CellMetrics,
-    screen: CellSize,
+    term_width: usize,
+    image_area: Option<(CellSize, CellMetrics)>,
     colors: &Colors,
-) {
+) -> io::Result<()> {
     let line = &doc.lines[line_index];
-    let term_width = usize::from(screen.cols);
     match &line.kind {
         LineKind::Blank | LineKind::BeforeH3 | LineKind::HeadingGap => {
-            let _ = out.line("");
+            out.line("")?;
         }
         LineKind::HorizontalRule => {
             let width = term_width.min(62).saturating_sub(2).max(1);
-            let _ = out.line(&format!("{DIM_ON}{}{RESET}", "\u{2500}".repeat(width)));
+            out.line(&format!("{DIM_ON}{}{RESET}", "\u{2500}".repeat(width)))?;
         }
-
-        LineKind::Heading {
-            image: Some(image), ..
-        } => {
-            let _ = out.heading(
-                &doc.images[*image],
-                screen.cols,
-                pixels.heading,
-                doc.heading_before_paragraph(line_index),
-            );
-        }
-        LineKind::Heading { image: None, .. } => {
-            let _ = out.line(&format!("{BOLD_ON}{}{RESET}", line.text()));
+        LineKind::Heading { image, .. } => {
+            if let (Some(image), Some((screen, pixels))) = (image, image_area) {
+                let _ = out.heading(
+                    &doc.images[*image],
+                    screen.cols,
+                    pixels.heading,
+                    doc.heading_before_paragraph(line_index),
+                );
+            } else {
+                out.line(&format!("{BOLD_ON}{}{RESET}", line.text()))?;
+            }
         }
         LineKind::BodyImage { image, .. } => {
+            let Some((screen, pixels)) = image_area else {
+                return out.line(&line.text());
+            };
             let img = &doc.images[*image];
             let area = CellSize {
                 cols: screen.cols,
@@ -179,34 +221,35 @@ fn write_line<W: Write>(
             };
             let fit = pixels.body_fit(img.px_width, img.px_height, area);
             if let Ok(png) = img.png_for(fit.scale) {
-                let _ = out.line(&render::kitty::display(&png, fit.scale, None));
+                out.line(&render::kitty::display(&png, fit.scale, None))?;
             }
         }
         LineKind::BlockQuote { depth } => {
-            write_paragraph(out, &line.spans, *depth as usize, term_width, colors);
+            write_paragraph(out, &line.spans, *depth as usize, term_width, colors)?;
         }
         LineKind::Body => {
-            write_paragraph(out, &line.spans, 0, term_width, colors);
+            write_paragraph(out, &line.spans, 0, term_width, colors)?;
         }
         LineKind::ListItem { .. } => {
             // Layout has already baked the indent and bullet/number marker
             // into the first text span.
             let body = render_spans_ansi(&line.spans, colors);
-            wrap_and_write(out, &body, term_width);
+            wrap_and_write(out, &body, term_width)?;
         }
         LineKind::CodeBlock { .. } => {
             let text = render_spans_ansi(&line.spans, colors);
             if !text.is_empty() {
-                let _ = out.line(&format!("{}{text}{RESET}", colors.code_fg));
+                out.line(&format!("{}{text}{RESET}", colors.code_fg))?;
             } else {
-                let _ = out.line("");
+                out.line("")?;
             }
         }
         LineKind::Table => {
             let rendered = render_spans_ansi(&line.spans, colors);
-            let _ = out.line(&rendered);
+            out.line(&rendered)?;
         }
     }
+    Ok(())
 }
 
 fn write_paragraph<W: Write>(
@@ -215,7 +258,7 @@ fn write_paragraph<W: Write>(
     quote_depth: usize,
     term_width: usize,
     colors: &Colors,
-) {
+) -> io::Result<()> {
     let body = render_spans_ansi(spans, colors);
     let prefix = if quote_depth > 0 {
         let bars: String = (0..quote_depth)
@@ -229,22 +272,27 @@ fn write_paragraph<W: Write>(
     let max_text_width = term_width.saturating_sub(quote_depth * 3);
 
     if max_text_width == 0 || display_width(&body) <= max_text_width {
-        let _ = out.line(&format!("{prefix}{body}{suffix}"));
+        out.line(&format!("{prefix}{body}{suffix}"))?;
     } else {
         for wrapped in wrap_text(&body, max_text_width) {
-            let _ = out.line(&format!("{prefix}{wrapped}{suffix}"));
+            out.line(&format!("{prefix}{wrapped}{suffix}"))?;
         }
     }
+    Ok(())
 }
 
-fn wrap_and_write<W: Write>(out: &mut CatOutput<W>, text: &str, term_width: usize) {
+fn wrap_and_write<W: Write>(
+    out: &mut CatOutput<W>,
+    text: &str,
+    term_width: usize,
+) -> io::Result<()> {
     if display_width(text) <= term_width {
-        let _ = out.line(text);
-        return;
+        return out.line(text);
     }
     for wrapped in wrap_text(text, term_width) {
-        let _ = out.line(&wrapped);
+        out.line(&wrapped)?;
     }
+    Ok(())
 }
 
 fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
@@ -392,7 +440,15 @@ mod tests {
             ..CellMetrics::default()
         };
         for (i, _) in doc.display_lines(pixels.heading, screen.cols) {
-            write_line(&mut out, &doc, i, pixels, screen, &colors);
+            write_line(
+                &mut out,
+                &doc,
+                i,
+                screen.cols.into(),
+                Some((screen, pixels)),
+                &colors,
+            )
+            .unwrap();
         }
         String::from_utf8(out.inner).unwrap()
     }
@@ -493,7 +549,7 @@ mod tests {
 
         // width=8, quote_depth=1 → prefix width = 1*3 = 3, max_text_width =
         // 8 - 3 = 5. Each word ("alpha"/"beta"/"gamma") is on its own line.
-        write_paragraph(&mut out, &spans, 1, 8, &colors);
+        write_paragraph(&mut out, &spans, 1, 8, &colors).unwrap();
 
         let got = String::from_utf8(out.inner).unwrap();
         let prefix = format!("{}\u{2502}  {}", colors.quote_bar, colors.quote_text);

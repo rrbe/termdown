@@ -47,6 +47,9 @@ termdown --cat README.md
 
 # Read the last committed version
 git show HEAD:README.md | termdown
+
+# Render ANSI text for an 80-column editor window
+termdown --render --width 80 --theme dark < notes.md
 ```
 
 In a supported terminal, both the reader and `--cat` display H1–H3 at larger sizes and render `mermaid` blocks as diagrams. If you pipe the output to another command or redirect it to a file, Termdown uses text headings and preserves the Mermaid source.
