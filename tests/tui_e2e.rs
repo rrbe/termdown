@@ -234,6 +234,38 @@ fn wrapped_list_text_aligns_with_the_first_word() {
 }
 
 #[test]
+fn multiline_siblings_get_one_gap_at_the_current_width() {
+    let mut term = Terminal::open(
+        "- A\n- B\n- hello world\n- C\n- D\n  more\n- E",
+        size(14, 12, 16),
+    );
+    let rows: Vec<_> = (0..12).map(|i| term.row(i)).collect();
+    assert_eq!(
+        rows,
+        [
+            "• A",
+            "• B",
+            "",
+            "• hello",
+            "  world",
+            "",
+            "• C",
+            "",
+            "• D",
+            "  more",
+            "",
+            "• E"
+        ]
+    );
+    term.resize(size(14, 24, 16));
+    term.wait("single-line items pack together", |t| {
+        t.row(2) == "• hello world"
+    });
+    assert_eq!(term.row(3), "• C");
+    assert_eq!(term.row(5), "• D");
+}
+
+#[test]
 fn reflow_round_trip_keeps_the_offset_inside_a_paragraph() {
     let body: String = (0..400).map(|n| format!("{n:03} ")).collect();
     let mut term = Terminal::open(&body, size(9, 64, 16));

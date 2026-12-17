@@ -56,9 +56,7 @@ pub(super) fn parse(md: &str, theme: Theme, image_dir: Option<&Path>) -> Rendere
             Event::Start(Tag::Heading { level, .. }) => {
                 blocks.heading(level, inline::heading_text(&mut parser));
             }
-            Event::Start(Tag::Paragraph) if blocks.in_body() => {
-                blocks.gap(LineKind::Blank);
-            }
+            Event::Start(Tag::Paragraph) => blocks.start_paragraph(),
             Event::End(TagEnd::Paragraph) => blocks.end_paragraph(),
             Event::Start(Tag::MetadataBlock(kind)) => {
                 let mut raw = String::new();
@@ -198,6 +196,17 @@ impl Blocks {
         self.quote_depth == 0 && self.lists.is_empty()
     }
 
+    fn start_paragraph(&mut self) {
+        // Tight lists omit paragraph events. Loose lists and separate
+        // paragraphs at the same quote depth keep their blank line.
+        let quote = LineKind::BlockQuote {
+            depth: self.quote_depth,
+        };
+        if self.quote_depth == 0 || self.doc.lines.last().is_some_and(|line| line.kind == quote) {
+            self.gap(LineKind::Blank);
+        }
+    }
+
     fn end_paragraph(&mut self) {
         if self.flush() && self.in_body() {
             self.paragraph_end = Some(self.doc.lines.len());
@@ -205,6 +214,13 @@ impl Blocks {
     }
 
     fn start_item(&mut self) {
+        if self.quote_depth == 0
+            && self.doc.lines.last().is_some_and(|line| {
+                !matches!(line.kind, LineKind::ListItem { .. } | LineKind::Blank)
+            })
+        {
+            self.gap(LineKind::Blank);
+        }
         let indent = "  ".repeat(self.lists.len() - 1);
         self.inline.prefix = match self.lists.last_mut().unwrap().next.as_mut() {
             Some(number) => {
@@ -265,12 +281,13 @@ impl Blocks {
 
     /// Emit only actual content. A pending list marker alone is not an item.
     fn flush(&mut self) -> bool {
+        let new_item = !self.inline.prefix.is_empty();
         // Each level keeps its own text column when a nested list ends.
         if let Some(list) = self.lists.last_mut() {
-            if self.inline.prefix.is_empty() {
-                self.inline.prefix = " ".repeat(list.indent);
-            } else {
+            if new_item {
                 list.indent = self.inline.prefix.width();
+            } else {
+                self.inline.prefix = " ".repeat(list.indent);
             }
         }
         let spans = self.inline.take();
@@ -282,9 +299,12 @@ impl Blocks {
                 depth: self.quote_depth,
             }
         } else if !self.lists.is_empty() {
-            LineKind::ListItem {
-                depth: self.lists.len() as u8,
+            let depth = self.lists.len() as u8;
+            let kind = LineKind::ListItem { depth };
+            if new_item && self.doc.lines.last().is_some_and(|line| line.kind == kind) {
+                self.empty_line(LineKind::ListGap);
             }
+            kind
         } else {
             if let [.., Line {
                 kind: LineKind::Heading { level: 1..=3, .. },

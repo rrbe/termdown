@@ -265,7 +265,10 @@ fn heading_inlines_and_list_punctuation_stay_with_their_blocks() {
     );
     assert_eq!(doc.lines[2].text(), "Next line");
     assert_eq!(doc.lines[4].text(), "• Read this.");
-    assert_eq!(doc.lines[5].text(), "• Next");
+    assert_eq!(
+        doc.display_lines(None, 80).nth(5).unwrap().1.text(),
+        "• Next"
+    );
 }
 
 #[test]
@@ -313,7 +316,14 @@ fn build_code_block_emits_codeblock_lines_with_lang() {
 fn list_text_precedes_its_fenced_code() {
     let doc = build_plain("- Run\n  ```sh\n  echo ok\n  ```\n- Done");
     let text: Vec<_> = doc.lines.iter().map(Line::text).collect();
-    assert_eq!(text, ["• Run", "", "echo ok", "• Done"]);
+    assert_eq!(text, ["• Run", "", "echo ok", "", "• Done"]);
+}
+
+#[test]
+fn paragraph_spacing_survives_inside_lists_and_quotes() {
+    let doc = build_plain("- A\n\n  B\n\n- C\n\n> D\n>\n> E");
+    let text: Vec<_> = doc.lines.iter().map(Line::text).collect();
+    assert_eq!(text, ["• A", "", "  B", "", "• C", "", "D", "", "E"]);
 }
 
 #[test]
