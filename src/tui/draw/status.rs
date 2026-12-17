@@ -10,7 +10,7 @@ use unicode_segmentation::UnicodeSegmentation;
 /// region shows `path  pct%`. When space is tight, `pct%` is dropped first,
 /// then the path is middle-truncated so the filename tail stays visible.
 pub(super) fn render(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, app: &App) {
-    use ratatui::style::Style as RStyle;
+    use ratatui::style::{Color, Style};
     use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
     let total = area.width as usize;
@@ -22,8 +22,10 @@ pub(super) fn render(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, ap
     let pct = progress_percent(app);
     let path = active.path.as_str();
 
-    let (bg, fg) = status_colors(app.theme.base);
-    let style = RStyle::default().bg(bg).fg(fg);
+    let style = Style::default().fg(match app.theme.base {
+        Theme::Dark => Color::Indexed(248),
+        Theme::Light => Color::Indexed(241),
+    });
 
     let pct_s = format!("{pct}%");
     let path_w = path.width();
@@ -124,17 +126,6 @@ pub(super) fn render(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, ap
             frame.render_widget(Paragraph::new(&text[start..]).style(style), field);
             frame.set_cursor_position((field.x + col as u16, field.y));
         }
-    }
-}
-
-/// Theme-aware (bg, fg) pair for the status row.
-fn status_colors(theme: Theme) -> (ratatui::style::Color, ratatui::style::Color) {
-    use ratatui::style::Color;
-    match theme {
-        // Soft gray on near-black — readable without feeling inverted.
-        Theme::Dark => (Color::Indexed(236), Color::Indexed(252)),
-        // Near-black on light gray.
-        Theme::Light => (Color::Indexed(253), Color::Indexed(237)),
     }
 }
 
