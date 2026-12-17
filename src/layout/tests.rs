@@ -310,6 +310,13 @@ fn build_code_block_emits_codeblock_lines_with_lang() {
 }
 
 #[test]
+fn list_text_precedes_its_fenced_code() {
+    let doc = build_plain("- Run\n  ```sh\n  echo ok\n  ```\n- Done");
+    let text: Vec<_> = doc.lines.iter().map(Line::text).collect();
+    assert_eq!(text, ["• Run", "", "echo ok", "• Done"]);
+}
+
+#[test]
 fn renders_code_block_contents() {
     for (md, expected) in [
         ("```rust\nlet value = 42;\n```", vec!["let value = 42;"]),
