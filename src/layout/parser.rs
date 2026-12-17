@@ -84,11 +84,19 @@ pub(super) fn parse(md: &str, theme: Theme, image_dir: Option<&Path>) -> Rendere
                 }
                 blocks.lists.push(ListState {
                     next: start,
-                    indent: 0,
+                    ..ListState::default()
                 });
             }
             Event::End(TagEnd::List(..)) => {
-                blocks.lists.pop();
+                let list = blocks.lists.pop().unwrap();
+                // Explicit continuations keep the gaps even at full width.
+                if !list.multiline {
+                    for index in list.gaps {
+                        blocks.doc.lines[index].kind = LineKind::ListGap {
+                            widest: list.widest,
+                        };
+                    }
+                }
             }
             Event::Start(Tag::Item) => blocks.start_item(),
             Event::End(TagEnd::Item) => {
@@ -177,9 +185,13 @@ pub(super) fn parse(md: &str, theme: Theme, image_dir: Option<&Path>) -> Rendere
     blocks.doc
 }
 
+#[derive(Default)]
 struct ListState {
     next: Option<u64>,
     indent: usize,
+    widest: usize,
+    multiline: bool,
+    gaps: Vec<usize>,
 }
 
 #[derive(Default)]
@@ -298,13 +310,25 @@ impl Blocks {
             LineKind::BlockQuote {
                 depth: self.quote_depth,
             }
-        } else if !self.lists.is_empty() {
-            let depth = self.lists.len() as u8;
-            let kind = LineKind::ListItem { depth };
-            if new_item && self.doc.lines.last().is_some_and(|line| line.kind == kind) {
-                self.empty_line(LineKind::ListGap);
+        } else if let Some(list) = self.lists.last_mut() {
+            // Only measure this level. The preceding row may be the end
+            // of a child list, but the gap belongs to the parent.
+            let gap = new_item
+                && list.widest > 0
+                && matches!(
+                    self.doc.lines.last().map(|line| &line.kind),
+                    Some(LineKind::ListItem { .. })
+                );
+            let width = spans.iter().map(|span| span.content().width()).sum();
+            list.widest = list.widest.max(width);
+            list.multiline |= !new_item;
+            if gap {
+                list.gaps.push(self.doc.lines.len());
+                self.empty_line(LineKind::Blank);
             }
-            kind
+            LineKind::ListItem {
+                depth: self.lists.len() as u8,
+            }
         } else {
             if let [.., Line {
                 kind: LineKind::Heading { level: 1..=3, .. },

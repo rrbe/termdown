@@ -53,19 +53,7 @@ impl RenderedDoc {
                     LineKind::Heading { image: Some(_), .. }
                 ),
                 (Some(cell), LineKind::BeforeH3) => !self.h3_supplies_gap(index + 1, cell, cols),
-                (_, LineKind::ListGap) => {
-                    let previous = &self.lines[index - 1];
-                    let next = &self.lines[index + 1];
-                    // Consecutive lines at the same depth with no separator
-                    // between them are explicit continuations of one item.
-                    (index >= 2 && self.lines[index - 2].kind == previous.kind)
-                        || self
-                            .lines
-                            .get(index + 2)
-                            .is_some_and(|line| line.kind == next.kind)
-                        || previous.text().width() > usize::from(cols)
-                        || next.text().width() > usize::from(cols)
-                }
+                (_, LineKind::ListGap { widest }) => *widest > usize::from(cols),
                 _ => true,
             })
     }
@@ -229,8 +217,10 @@ pub enum LineKind {
     },
     HorizontalRule,
     Blank,
-    /// Between sibling items when either occupies multiple rows.
-    ListGap,
+    /// All sibling gaps use the same width threshold, including after a resize.
+    ListGap {
+        widest: usize,
+    },
     /// Separator between a regular paragraph and a third-level heading.
     BeforeH3,
     /// Separator between a heading and a regular paragraph.

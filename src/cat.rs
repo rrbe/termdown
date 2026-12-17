@@ -150,7 +150,7 @@ fn write_line<W: Write>(
     let line = &doc.lines[line_index];
     let term_width = usize::from(screen.cols);
     match &line.kind {
-        LineKind::Blank | LineKind::BeforeH3 | LineKind::HeadingGap | LineKind::ListGap => {
+        LineKind::Blank | LineKind::BeforeH3 | LineKind::HeadingGap | LineKind::ListGap { .. } => {
             let _ = out.line("");
         }
         LineKind::HorizontalRule => {

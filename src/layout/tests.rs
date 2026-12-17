@@ -320,6 +320,29 @@ fn list_text_precedes_its_fenced_code() {
 }
 
 #[test]
+fn nested_lists_choose_spacing_independently() {
+    let doc = build_plain("1. A\n   - first\n   - second\n   - third\n     more\n2. B\n3. C");
+    let text: Vec<_> = doc
+        .display_lines(None, 80)
+        .map(|(_, line)| line.text())
+        .collect();
+    assert_eq!(
+        text,
+        [
+            "1. A",
+            "  • first",
+            "",
+            "  • second",
+            "",
+            "  • third",
+            "    more",
+            "2. B",
+            "3. C"
+        ]
+    );
+}
+
+#[test]
 fn paragraph_spacing_survives_inside_lists_and_quotes() {
     let doc = build_plain("- A\n\n  B\n\n- C\n\n> D\n>\n> E");
     let text: Vec<_> = doc.lines.iter().map(Line::text).collect();

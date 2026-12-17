@@ -227,10 +227,11 @@ fn wrapped_list_text_aligns_with_the_first_word() {
     assert_eq!(term.row(1), "  尾");
     assert_eq!(term.row(2), "  • abcdefgh");
     assert_eq!(term.row(3), "    尾");
-    assert_eq!(term.row(5), "    尾");
-    assert_eq!(term.row(6), "    task");
-    assert_eq!(term.row(9), "    尾");
-    assert_eq!(term.row(10), "    next");
+    assert_eq!(term.row(4), "");
+    assert_eq!(term.row(6), "    尾");
+    assert_eq!(term.row(7), "    task");
+    assert_eq!(term.row(10), "    尾");
+    assert_eq!(term.row(11), "    next");
 }
 
 #[test]
@@ -257,16 +258,14 @@ fn prose_wraps_at_words_and_keeps_chinese_punctuation_with_text() {
 }
 
 #[test]
-fn multiline_siblings_get_one_gap_at_the_current_width() {
-    let mut term = Terminal::open(
-        "- A\n- B\n- hello world\n- C\n- D\n  more\n- E",
-        size(14, 12, 16),
-    );
-    let rows: Vec<_> = (0..12).map(|i| term.row(i)).collect();
+fn list_spacing_tracks_the_widest_sibling_at_the_current_width() {
+    let mut term = Terminal::open("- A\n- B\n- hello world\n- C\n- D", size(14, 12, 16));
+    let rows: Vec<_> = (0..10).map(|i| term.row(i)).collect();
     assert_eq!(
         rows,
         [
             "• A",
+            "",
             "• B",
             "",
             "• hello",
@@ -274,10 +273,7 @@ fn multiline_siblings_get_one_gap_at_the_current_width() {
             "",
             "• C",
             "",
-            "• D",
-            "  more",
-            "",
-            "• E"
+            "• D"
         ]
     );
     term.resize(size(14, 24, 16));
@@ -285,7 +281,7 @@ fn multiline_siblings_get_one_gap_at_the_current_width() {
         t.row(2) == "• hello world"
     });
     assert_eq!(term.row(3), "• C");
-    assert_eq!(term.row(5), "• D");
+    assert_eq!(term.row(4), "• D");
 }
 
 #[test]
