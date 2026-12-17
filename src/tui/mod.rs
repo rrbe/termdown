@@ -1,6 +1,7 @@
 //! Interactive TUI mode.
 
 mod app;
+mod browser;
 mod document;
 mod draw;
 mod input;
@@ -24,21 +25,31 @@ use crate::config::Config;
 use crate::layout;
 use crate::render::CellMetrics;
 use crate::{terminal, theme::ResolvedTheme};
-use app::App;
+use app::{App, Mode};
+use browser::FileBrowser;
 use watch::{setup_watcher, LiveWatch};
 
 const FOCUS_IMAGE_REFRESH_DELAY: Duration = Duration::from_millis(250);
 
 pub fn run(path: &str, config: &Config, theme: ResolvedTheme, watch: bool) {
-    let doc = match document::load(path.as_ref(), config, theme) {
-        Ok(doc) => doc,
-        Err(e) => {
+    let (doc, mode) = if std::path::Path::new(path).is_dir() {
+        let browser = FileBrowser::scan(path.as_ref(), config.clone(), theme).unwrap_or_else(|e| {
+            eprintln!("termdown: {path}: {e}");
+            std::process::exit(1);
+        });
+        (
+            layout::RenderedDoc::default(),
+            Mode::Browse(Box::new(browser)),
+        )
+    } else {
+        let doc = document::load(path.as_ref(), config, theme).unwrap_or_else(|e| {
             eprintln!("termdown: error reading {path}: {e}");
             std::process::exit(1);
-        }
+        });
+        (doc, Mode::Normal)
     };
 
-    if let Err(e) = run_ui(doc, path.to_string(), config.clone(), theme, watch) {
+    if let Err(e) = run_ui(doc, mode, path.to_string(), config.clone(), theme, watch) {
         eprintln!("termdown: tui error: {e}");
         std::process::exit(1);
     }
@@ -46,6 +57,7 @@ pub fn run(path: &str, config: &Config, theme: ResolvedTheme, watch: bool) {
 
 fn run_ui(
     doc: layout::RenderedDoc,
+    mode: Mode,
     path: String,
     config: Config,
     theme: ResolvedTheme,
@@ -59,14 +71,15 @@ fn run_ui(
     let size = terminal.size()?;
     let body_height = size.height.saturating_sub(1);
     let mut app = App::new_with_initial_doc(path, doc, body_height, size.width, config, theme);
-    app.watch = watch;
+    app.watch = watch && matches!(mode, Mode::Normal);
+    app.mode = mode;
 
     // Start the file watcher (live reload). The `LiveWatch` owns the
     // `notify::Watcher`, so holding it for the whole event loop keeps the watch
     // alive (dropping a `notify::Watcher` stops it). A setup failure disables
     // watching rather than aborting the session.
     let mut live_watch: Option<LiveWatch> = None;
-    if watch {
+    if app.watch {
         match setup_watcher(&app.active().path) {
             Ok(lw) => live_watch = Some(lw),
             Err(e) => {
@@ -120,6 +133,11 @@ fn event_loop<B: Backend>(
             images.cleanup(&mut io::stdout().lock())?;
         }
 
+        if app.preview_pending() {
+            app.poll_preview();
+            dirty |= !app.preview_pending();
+        }
+
         if dirty || app.needs_full_redraw {
             if app.needs_full_redraw {
                 terminal.clear()?;
@@ -142,8 +160,12 @@ fn event_loop<B: Backend>(
             dirty = false;
         }
 
-        // Block on input unless we have a file watcher or a pending focus refresh.
-        if (live_watch.is_some() || focus_refresh_at.is_some())
+        // Wake for background work, otherwise block on input.
+        if app.preview_pending() {
+            if !event::poll(Duration::from_millis(16))? {
+                continue;
+            }
+        } else if (live_watch.is_some() || focus_refresh_at.is_some())
             && !event::poll(Duration::from_millis(50))?
         {
             continue;
@@ -176,6 +198,9 @@ fn event_loop<B: Backend>(
             let navigated = app.handle_key(key);
             if app.should_quit {
                 return Ok(());
+            }
+            if app.preview_pending() {
+                images.forget_preview(&mut io::stdout().lock())?;
             }
             if navigated {
                 if let Some(watch) = &mut live_watch {

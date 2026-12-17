@@ -1,7 +1,8 @@
 //! Interaction modes and key handling.
 
 use super::{
-    document::{DocEntry, History},
+    browser::{FileBrowser, Preview},
+    document::{self, DocEntry, History},
     input,
     viewport::Viewport,
 };
@@ -13,6 +14,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub(super) enum Mode {
     Normal,
+    Browse(Box<FileBrowser>),
     Search {
         input: Box<TextArea<'static>>,
         reverse: bool,
@@ -76,6 +78,7 @@ impl App {
         let before = self.history.position();
         match self.mode {
             Mode::Normal => self.handle_normal_key(key),
+            Mode::Browse(_) => self.handle_browse_key(key),
             Mode::Search { .. } => self.handle_search_key(key),
             Mode::LinkSelect { .. } => self.handle_link_select_key(key),
             Mode::Help => self.handle_help_key(key),
@@ -83,6 +86,52 @@ impl App {
         let navigated = self.history.position() != before;
         self.needs_full_redraw |= navigated;
         navigated
+    }
+
+    pub(super) fn preview_pending(&self) -> bool {
+        matches!(&self.mode, Mode::Browse(browser) if matches!(browser.preview, Preview::Loading))
+    }
+
+    pub(super) fn poll_preview(&mut self) {
+        let Mode::Browse(browser) = &mut self.mode else {
+            return;
+        };
+        if let Some(doc) = browser.poll() {
+            // The selected document becomes the root of the reader's history on Enter.
+            self.history = History::new(
+                browser.selected().display().to_string(),
+                doc,
+                Viewport::new(0, 0),
+            );
+        }
+    }
+
+    fn handle_browse_key(&mut self, key: KeyEvent) {
+        use event::KeyCode;
+        let Mode::Browse(browser) = &mut self.mode else {
+            return;
+        };
+        match key.code {
+            KeyCode::Char('q') | KeyCode::Esc => self.should_quit = true,
+            KeyCode::Char('c') if key.modifiers.contains(event::KeyModifiers::CONTROL) => {
+                self.should_quit = true;
+            }
+            KeyCode::Char('j') | KeyCode::Down => browser.move_by(1),
+            KeyCode::Char('k') | KeyCode::Up => browser.move_by(-1),
+            KeyCode::Enter => {
+                if !matches!(browser.preview, Preview::Ready) {
+                    let path = browser.selected();
+                    let Ok(doc) = document::load(path, &self.config, self.theme) else {
+                        return;
+                    };
+                    self.history =
+                        History::new(path.display().to_string(), doc, Viewport::new(0, 0));
+                }
+                self.mode = Mode::Normal;
+                self.needs_full_redraw = true;
+            }
+            _ => {}
+        }
     }
 
     fn handle_normal_key(&mut self, key: KeyEvent) {

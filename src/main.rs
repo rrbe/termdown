@@ -26,10 +26,11 @@ fn main() {
     if args.iter().any(|a| a == "--help" || a == "-h") {
         println!("termdown {VERSION} - Render Markdown with large-font headings in the terminal");
         println!();
-        println!("Usage: {} [OPTIONS] [FILE]", args[0]);
+        println!("Usage: {} [OPTIONS] [FILE|DIR]", args[0]);
         println!();
         println!("Arguments:");
         println!("  FILE    Markdown file to render (use - or omit for stdin)");
+        println!("  DIR     Browse Markdown files (j/k move, Enter opens, q quits)");
         println!();
         println!("Options:");
         println!("  -h, --help                Show this help message");

@@ -34,6 +34,15 @@ pub(super) fn render(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, ap
     let right_path_only = 1 + path_w + 1; // " <path> "
 
     let left_text: String = match &app.mode {
+        Mode::Browse(browser) => {
+            let right = format!(" {}/{} ", browser.cursor + 1, browser.entries.len());
+            let dir = browser.dir.to_string_lossy();
+            let left = truncate_middle(&dir, total.saturating_sub(right.width() + 2));
+            let pad = total.saturating_sub(left.width() + right.width() + 1);
+            let line = format!(" {left}{}{right}", " ".repeat(pad));
+            frame.render_widget(Paragraph::new(line).style(style), area);
+            return;
+        }
         Mode::Search { reverse, .. } => if *reverse { "?" } else { "/" }.into(),
         Mode::LinkSelect { links } => {
             let mut label = String::from(" Open link: ");

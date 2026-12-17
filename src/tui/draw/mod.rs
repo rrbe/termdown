@@ -8,6 +8,7 @@ use std::collections::HashMap;
 
 use super::{
     app::{App, Mode},
+    browser::{FileBrowser, Preview},
     document::looks_like_local_md,
     kitty,
     search::VisibleMatch,
@@ -236,6 +237,21 @@ fn clipped_spans(
     out
 }
 
+fn draw_files(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, browser: &FileBrowser) {
+    use ratatui::style::{Modifier, Style};
+    use ratatui::widgets::{Block, Borders, List, ListItem, ListState};
+
+    let items = browser
+        .entries
+        .iter()
+        .map(|path| ListItem::new(path.file_name().unwrap().to_string_lossy()));
+    let list = List::new(items)
+        .block(Block::default().borders(Borders::RIGHT).title(" Files "))
+        .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
+    let mut state = ListState::default().with_selected(Some(browser.cursor));
+    frame.render_stateful_widget(list, area, &mut state);
+}
+
 pub(super) fn draw(
     frame: &mut ratatui::Frame,
     app: &mut App,
@@ -249,7 +265,24 @@ pub(super) fn draw(
         .constraints([Constraint::Min(1), Constraint::Length(1)])
         .split(frame.area());
 
-    let (toc_area, body_area) = if app.active().toc_open {
+    let (toc_area, body_area) = if let Mode::Browse(browser) = &app.mode {
+        use ratatui::style::{Modifier, Style};
+        let [files, body] =
+            Layout::horizontal([Constraint::Length(32), Constraint::Min(20)]).areas(chunks[0]);
+        draw_files(frame, files, browser);
+        let message = match browser.preview {
+            Preview::Loading => Some("  ⟳ 加载中…"),
+            Preview::Unreadable => Some("  (无法读取该文件)"),
+            Preview::Ready => None,
+        };
+        if let Some(message) = message {
+            let dim = Style::default().add_modifier(Modifier::DIM);
+            frame.render_widget(Paragraph::new(message).style(dim), body);
+            status::render(frame, chunks[1], app);
+            return HashMap::new();
+        }
+        (None, body)
+    } else if app.active().toc_open {
         let [toc, body] =
             Layout::horizontal([Constraint::Length(TOC_PANEL_WIDTH), Constraint::Min(20)])
                 .areas(chunks[0]);
