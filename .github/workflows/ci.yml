@@ -3,7 +3,7 @@ name: CI
 on:
   push:
     branches: [master]
-    # Markdown under fixtures/ is test input.
+    # Markdown under tests/fixtures/ is test input.
     paths-ignore: &non-code
       - '*.md'
       - 'docs/**'

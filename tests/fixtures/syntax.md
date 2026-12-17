@@ -1,25 +1,13 @@
 ---
-title: Supported Syntax Showcase
+title: Markdown syntax
 author: termdown
 tags: [markdown, fixture]
-description: One comprehensive fixture for every Markdown feature termdown supports today or is on the roadmap to support.
+description: Examples for terminal rendering and navigation.
 ---
 
-# Supported Syntax Showcase
-
-This fixture is the **single source of truth** for syntax termdown currently supports
-or has explicitly committed to supporting (see `TODO.md`). When you add or change a
-renderer feature, you should expect to update the snapshot of *this* file.
-
-The YAML frontmatter above is parsed and rendered as a single dim summary line
-in `--cat`, or as a collapsible inline box in TUI (toggle with `m`). It does
-not leak into body content.
+# Markdown syntax
 
 ## 1. Headings
-
-This section exercises all six heading levels, depth nesting, repeated titles, and
-long-title wrapping — covering both the heading rasterizer and the TUI table-of-contents
-panel.
 
 ### 1.1 Levels
 
@@ -37,13 +25,13 @@ panel.
 
 ### 1.2 Headings with emoji & mixed scripts
 
-# 🚀 Launch builders, not just code
+# 🚀 Launch builders
 
 ## ✨ 标题里的 emoji 和中文混排
 
 ### 🧪 Body Text Baseline · 正文基线
 
-### 1.3 Repeated titles (slug disambiguation)
+### 1.3 Repeated titles
 
 #### Duplicate
 
@@ -135,27 +123,17 @@ Reference-style link: [reference example][ref-1].
 
 [ref-1]: https://example.com/ref "Reference target"
 
-Bare URL (GFM autolink): https://example.com/docs/readme.html — bare email:
-support@example.com — these are part of the autolink roadmap.
+Local links: [Readme](../../README.md) and [Usage](../../docs/USAGE.md).
 
 ## 6. Images
 
-Local screenshot with a path relative to this document:
+![Termdown preview](../../docs/screenshots/termdown_render_en_tui_demo.png)
 
-![Termdown preview](../docs/screenshots/termdown_render_en_tui_demo.png)
+![Missing image](./nonexistent.png "An image title")
 
-Local image (does not exist on disk — exercises the broken-path branch):
+![Markdown file](./syntax.md "Markdown source")
 
-![local image alt](./fixtures/nonexistent.png "An image title")
-
-Local image with relative path that *does* exist (fixtures/links/sub/b.md as a
-placeholder target — termdown should warn or skip gracefully):
-
-![relative target](./links/sub/b.md "Not actually an image")
-
-Remote image (no network in tests — exercises the remote-skip branch):
-
-![remote image](https://example.com/banner.png "Banner")
+![Remote image](https://example.com/banner.png "Banner")
 
 Reference-style image:
 
@@ -234,12 +212,9 @@ Indented code block:
         // four-space indent
     }
 
-Inline code: this web site is using `markedjs/marked`, and shell command
-`cargo run -- fixtures/supported-syntax.md` should render this file.
+Inline code: `termdown tests/fixtures/syntax.md`.
 
 ## 10. HTML tags
-
-> Roadmap feature — `TODO.md` 中"测试 html 标签支持"。覆盖块级 HTML、行内 HTML、HTML 注释。
 
 A raw block HTML element:
 
@@ -257,9 +232,6 @@ An HTML comment: <!-- this comment should not appear --> end of line.
 Self-closing void element: line one<br/>line two on the same paragraph.
 
 ## 11. Long-text wrap & indent
-
-> Roadmap feature — `TODO.md` 中"长文本换行时缩进的处理"。本节专门用于验证：长行换行后
-> 续行的缩进是否与首行对齐（特别是在列表、引用、标题里）。
 
 ### 11.1 Long paragraph
 
@@ -339,8 +311,107 @@ classDiagram
     Animal <|-- Cat
 ```
 
-## End
+---
 
-如果以上每一节都能正确（或按当前能力部分正确）渲染，termdown 的核心语法覆盖就达标了。
-The snapshot baseline freezes what's "current" — when a roadmap feature lands, the
-snapshot will diff and the new baseline records the improvement.
+## 14. GFM autolinks (bare URLs)
+
+Bare URL: https://example.com/docs/readme.html
+Bare email: support@example.com
+URL in text: visit https://github.com/rrbe/termdown for the source.
+
+## 15. GFM alerts / admonitions
+
+> [!NOTE]
+> Useful information that users should know, even when skimming content.
+
+> [!TIP]
+> Helpful advice for doing things better or more easily.
+
+> [!IMPORTANT]
+> Key information users need to know to achieve their goal.
+
+> [!WARNING]
+> Urgent info that needs immediate user attention to avoid problems.
+
+> [!CAUTION]
+> Advises about risks or negative outcomes of certain actions.
+
+## 16. Footnotes
+
+Here is a sentence with a footnote.[^1] And another one.[^longnote]
+
+Inline footnote: text with an inline footnote.^[This is an inline footnote body.]
+
+[^1]: This is the first footnote body.
+[^longnote]: This footnote has **bold**, `code`, and multiple
+
+    paragraphs. It should render as a numbered reference in the main text,
+    with the body collected at the bottom of the document.
+
+## 17. Math (LaTeX)
+
+Inline math: the Pythagorean theorem says $a^2 + b^2 = c^2$.
+
+Display math:
+
+$$
+\int_{-\infty}^{\infty} e^{-x^2} \, dx = \sqrt{\pi}
+$$
+
+A matrix:
+
+$$
+A = \begin{pmatrix} 1 & 2 \\ 3 & 4 \end{pmatrix}
+$$
+
+## 18. Definition list
+
+Term 1
+: Definition of term 1.
+
+Term 2
+: First paragraph of the definition.
+
+    Second paragraph of the definition, indented.
+
+Apple
+: A red or green fruit.
+
+Orange
+: A citrus fruit with a tough rind.
+
+## 19. Smart punctuation
+
+Straight quotes that should become curly: "Hello," she said. 'Yes,' he replied.
+Ellipsis from three dots... and an em-dash -- like this, and an en-dash -- too.
+
+## 20. Wikilinks
+
+Reference a page with [[WikiLink]] syntax, and with an alias like
+[[Target Page|the display text]].
+
+## 21. Subscript and superscript
+
+Water is H~2~O and Einstein said E=mc^2^. Also 10^th^ and x~n+1~.
+
+## 22. PlantUML / Graphviz
+
+```plantuml
+@startuml
+Alice -> Bob: Authentication Request
+Bob --> Alice: Authentication Response
+@enduml
+```
+
+```dot
+digraph G {
+    rankdir=LR;
+    A -> B -> C;
+    A -> C;
+}
+```
+
+## 23. Emoji shortcodes
+
+Shortcodes: :smile: :rocket: :tada:
+Unicode: 😄 🚀 🎉

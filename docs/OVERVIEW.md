@@ -17,7 +17,12 @@ frontmatter, live reload, and heading fonts are configurable.
 - `src/cat.rs` writes that model once; `src/tui/` renders it interactively.
 - `src/render.rs` and `src/font.rs` rasterize headings and emit Kitty commands.
 - `src/config.rs` and `config.example.toml` define the configuration surface.
-- `fixtures/` and `tests/` cover terminal output, CLI behavior, and heading PNGs.
+- `tests/cli.rs` checks CLI behavior and compares piped output against
+  `tests/fixtures/syntax.ansi`. The input, `tests/fixtures/syntax.md`, covers
+  Markdown syntax and fallback rendering. Open it in termdown for a manual pass.
+- `tests/tui_e2e.rs` drives the TUI in a Unix pseudoterminal. It uses the same
+  document for navigation and small inputs for exact screen layouts and links.
+- `make large-fixture` generates `target/large.md` for manual performance tests.
 
 ## Maintenance pitfalls
 
@@ -28,9 +33,8 @@ frontmatter, live reload, and heading fonts are configurable.
   TTY echo only on iTerm2; doing this globally triggers Ghostty's secure-input
   heuristic. TUI acknowledgement filtering must remain bounded by timeouts so
   malformed responses cannot swallow later keyboard input.
-- Heading PNG pixels vary by OS and installed fonts. Snapshot tests replace PNG
-  payloads with `<IMG>` and separate tests validate decoded image dimensions and
-  non-empty pixels.
+- Heading PNG pixels vary by OS and installed fonts. The piped snapshot checks
+  text headings. Separate tests validate image dimensions and non-empty pixels.
 - Linux uses fontconfig through dynamic loading so builds do not require its
   development package. Keep the embedded Source Serif fallback usable.
 - Build, format, lint, and test commands go through the `Makefile`; `make check`

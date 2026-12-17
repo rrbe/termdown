@@ -3,9 +3,6 @@
 # Coverage artifacts (cargo-llvm-cov)
 /lcov.info
 
-# Generated stress/perf fixture — regenerate with `make large-fixture`, never commit
-/fixtures/specialized/large.md
-
 *.swp
 *.swo
 *~

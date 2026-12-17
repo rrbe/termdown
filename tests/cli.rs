@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -31,9 +31,11 @@ fn run_termdown(
         command.env_remove(key);
     }
 
-    if stdin.is_some() {
-        command.stdin(Stdio::piped());
-    }
+    command.stdin(if stdin.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
 
     for (key, value) in envs {
         command.env(key, value);
@@ -97,43 +99,6 @@ fn strip_ansi(s: &str) -> String {
     result
 }
 
-struct TempMarkdownFile {
-    path: PathBuf,
-}
-
-impl TempMarkdownFile {
-    fn new(contents: &str) -> Self {
-        // `nanos()` alone can collide between two parallel test threads on
-        // platforms with coarse-grained clock resolution; a monotonic counter
-        // on top guarantees uniqueness within the process.
-        static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let unique = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("time should move forward")
-            .as_nanos();
-        let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "termdown-cli-{}-{}-{}.md",
-            std::process::id(),
-            unique,
-            seq
-        ));
-
-        fs::write(&path, contents).expect("failed to write temp markdown file");
-        Self { path }
-    }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempMarkdownFile {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
 /// A throwaway directory tree, cleaned up on drop. Files are written at
 /// caller-chosen relative paths so the same helper can stage either an XDG
 /// config root (`termdown/config.toml`) or a fake `$HOME` (`.termdown/...`).
@@ -177,10 +142,6 @@ impl Drop for TempDir {
         let _ = fs::remove_dir_all(&self.root);
     }
 }
-
-// Body is a plain paragraph (not a heading) so it renders as text under
-// ghostty rather than as a Kitty-graphics image.
-const FRONTMATTER_DOC: &str = "---\ntitle: Hello\nauthor: Me\n---\n\nPlain body text.\n";
 
 #[test]
 fn help_flag_prints_usage() {
@@ -282,20 +243,79 @@ fn piped_mermaid_output_keeps_source() {
 }
 
 #[test]
-fn file_input_renders_table_output() {
-    let file = TempMarkdownFile::new("| A | B |\n| - | - |\n| x | long |\n");
-    let output = run_termdown(
-        &[file.path().to_str().expect("path should be valid UTF-8")],
-        None,
-        &[("TERM_PROGRAM", "ghostty")],
-        &[],
-    );
-    let stdout = strip_ansi(&stdout_text(&output));
+fn piped_file_and_explicit_cat_match_the_syntax_snapshot() {
+    let path = "tests/fixtures/syntax.md";
+    let expected = include_str!("fixtures/syntax.ansi");
+    for args in [
+        &["--theme", "dark", path][..],
+        &["--cat", "--theme", "dark", path],
+    ] {
+        let output = run_termdown(args, None, &[("TERM_PROGRAM", "ghostty")], &[]);
+        let stderr = stderr_text(&output);
+        assert!(
+            output.status.success() && stderr.trim().is_empty(),
+            "{args:?}: {stderr}"
+        );
+        let actual = stdout_text(&output);
+        assert!(
+            !actual.contains("\x1b_G"),
+            "piped output must not contain images"
+        );
+        if actual != expected {
+            let tmp = std::env::temp_dir().join("termdown-syntax.ansi");
+            fs::write(&tmp, actual).expect("write actual snapshot");
+            panic!(
+                "snapshot mismatch for {args:?}: diff -u tests/fixtures/syntax.ansi {}",
+                tmp.display()
+            );
+        }
+    }
+}
 
-    assert!(output.status.success());
-    assert!(stderr_text(&output).trim().is_empty());
-    assert!(stdout.contains("A  │  B"));
-    assert!(stdout.contains("x  │  long"));
+// Frontmatter is only recognized at the start of a document.
+#[test]
+fn toml_frontmatter_is_folded() {
+    let input = "+++\ntitle = \"Guide\"\ndraft = false\n+++\n\nBody\n";
+    let output = run_termdown(&["-"], Some(input), &[], &[]);
+    assert!(output.status.success(), "{}", stderr_text(&output));
+    assert_eq!(
+        stdout_text(&output),
+        "  \x1b[2m[metadata · title=Guide, draft=false]\x1b[0m\n\n  Body\n"
+    );
+}
+
+#[test]
+fn folded_yaml_and_nested_keys_keep_the_body_separate() {
+    let input = "---
+description: >
+  first line
+  second line
+nested:
+  key: value
+title: Guide
+---
+
+Body
+";
+    let output = run_termdown(&["-"], Some(input), &[], &[]);
+    assert!(output.status.success(), "{}", stderr_text(&output));
+    assert_eq!(
+        stdout_text(&output),
+        "  \x1b[2m[metadata · description=>, key=value, title=Guide]\x1b[0m\n\n  Body\n"
+    );
+}
+
+#[test]
+fn rule_in_the_body_is_rendered_without_frontmatter() {
+    let output = run_termdown(&["-"], Some("Before\n\n---\n\nAfter\n"), &[], &[]);
+    assert!(output.status.success(), "{}", stderr_text(&output));
+    assert_eq!(
+        stdout_text(&output),
+        format!(
+            "  Before\n\n  \x1b[2m{}\x1b[0m\n\n  After\n",
+            "─".repeat(60)
+        )
+    );
 }
 
 #[test]
@@ -363,47 +383,11 @@ fn unrecognized_terminal_renders_quietly() {
 }
 
 #[test]
-fn file_arg_with_piped_stdout_falls_back_to_cat() {
-    // Default is TUI when a FILE is given, but only if stdout is a TTY.
-    // Tests pipe stdout, so we should get plain cat output, not a TUI error.
-    let file = TempMarkdownFile::new("hello from file\n");
-    let output = run_termdown(
-        &[file.path().to_str().expect("path should be valid UTF-8")],
-        None,
-        &[("TERM_PROGRAM", "ghostty")],
-        &[],
-    );
-    let stdout = strip_ansi(&stdout_text(&output));
-
-    assert!(output.status.success(), "stderr: {}", stderr_text(&output));
-    assert!(stdout.contains("hello from file"), "stdout was: {stdout:?}");
-}
-
-#[test]
-fn cat_flag_forces_cat_output_with_file() {
-    let file = TempMarkdownFile::new("plain content\n");
-    let output = run_termdown(
-        &[
-            "--cat",
-            file.path().to_str().expect("path should be valid UTF-8"),
-        ],
-        None,
-        &[("TERM_PROGRAM", "ghostty")],
-        &[],
-    );
-    let stdout = strip_ansi(&stdout_text(&output));
-
-    assert!(output.status.success(), "stderr: {}", stderr_text(&output));
-    assert!(stdout.contains("plain content"), "stdout was: {stdout:?}");
-}
-
-#[test]
 fn xdg_config_home_is_honored_for_config_loading() {
-    let doc = TempMarkdownFile::new(FRONTMATTER_DOC);
-    let path = doc.path().to_str().expect("path should be valid UTF-8");
+    let doc = "---\ntitle: Hello\nauthor: Me\n---\n\nPlain body text.\n";
 
     // Baseline: with no config at all, the folded metadata summary is shown.
-    let baseline = run_termdown(&["--cat", path], None, &[("TERM_PROGRAM", "ghostty")], &[]);
+    let baseline = run_termdown(&["--cat"], Some(doc), &[("TERM_PROGRAM", "ghostty")], &[]);
     let baseline_out = strip_ansi(&stdout_text(&baseline));
     assert!(
         baseline.status.success(),
@@ -420,8 +404,8 @@ fn xdg_config_home_is_honored_for_config_loading() {
     let cfg = TempDir::new();
     cfg.write("termdown/config.toml", "metadata = false\n");
     let configured = run_termdown(
-        &["--cat", path],
-        None,
+        &["--cat"],
+        Some(doc),
         &[
             ("TERM_PROGRAM", "ghostty"),
             ("XDG_CONFIG_HOME", cfg.path_str()),
@@ -452,11 +436,9 @@ fn legacy_config_location_triggers_migration_warning() {
     let home = TempDir::new();
     home.write(".termdown/config.toml", "theme = \"dark\"\n");
 
-    let doc = TempMarkdownFile::new("hello\n");
-    let path = doc.path().to_str().expect("path should be valid UTF-8");
     let output = run_termdown(
-        &["--cat", path],
-        None,
+        &["--cat"],
+        Some("hello\n"),
         &[("TERM_PROGRAM", "ghostty"), ("HOME", home.path_str())],
         &[],
     );

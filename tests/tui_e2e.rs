@@ -136,6 +136,25 @@ impl Drop for Terminal {
 }
 
 #[test]
+fn navigate_the_syntax_document_in_text_mode() {
+    let mut term = Terminal::open_in(
+        include_str!("fixtures/syntax.md"),
+        size(18, 80, 16),
+        "unknown",
+        b"\x1b[?62;22c",
+    );
+    assert!(term.row(0).starts_with("[metadata · title=Markdown syntax"));
+    term.send(b"/flowchart LR\r");
+    term.wait("Mermaid source", |t| {
+        (0..17).any(|row| t.row(row).trim() == "flowchart LR")
+    });
+    term.send(b"G");
+    term.wait("last section", |t| t.row(16).starts_with("Unicode:"));
+    term.send(b"gg");
+    term.wait("frontmatter", |t| t.row(0).starts_with("[metadata ·"));
+}
+
+#[test]
 fn heading_jump_and_forward_scroll_agree_on_the_last_page() {
     let body: String = (0..16).map(|n| format!("row-{n:02}\n\n")).collect();
     let mut term = Terminal::open(&(body + "#### END"), size(8, 64, 16));
@@ -429,6 +448,10 @@ fn linked_document_resolves_images_relative_to_its_own_directory() {
     });
     term.send(b"\r");
     term.wait("follow the clipped image link", |t| t.row(0) == "Album");
+    term.send(b"o");
+    term.wait("back to the scrolled album", |t| t.row(4) == "after");
+    term.send(b"i");
+    term.wait("forward to the original document", |t| t.row(0) == "Album");
 }
 
 #[test]

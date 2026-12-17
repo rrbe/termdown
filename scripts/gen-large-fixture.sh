@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# gen-large-fixture.sh — produce fixtures/specialized/large.md, a stress/perf
+# gen-large-fixture.sh — produce target/large.md, a stress/perf
 # fixture for termdown. The output is gitignored and never committed: generate
 # it on demand, perf-test, then delete it. Output is
 # deterministic (no $RANDOM, no timestamps), so a clean re-run is byte-identical.
 #
 # Usage:
-#   make large-fixture        # writes fixtures/specialized/large.md
-#   ./scripts/gen-large-fixture.sh > fixtures/specialized/large.md
+#   make large-fixture        # writes target/large.md
+#   ./scripts/gen-large-fixture.sh > target/large.md
 #
 # Shape: 1 H1 + 500 H2 sections, every 50th sections is followed by an extra
 # H3 to add depth, every section contains a paragraph (中英 mixed) + a nested

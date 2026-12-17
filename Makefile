@@ -53,5 +53,6 @@ coverage-lcov:
 	$(CARGO) llvm-cov --all-targets --lcov --output-path lcov.info
 
 large-fixture:
-	./scripts/gen-large-fixture.sh > fixtures/specialized/large.md
-	@echo "Generated fixtures/specialized/large.md (gitignored). Remove it when done perf-testing: rm fixtures/specialized/large.md"
+	mkdir -p target
+	./scripts/gen-large-fixture.sh > target/large.md
+	@echo "Generated target/large.md (gitignored). Remove it when done perf-testing: rm target/large.md"
