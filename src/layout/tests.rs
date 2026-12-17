@@ -264,8 +264,8 @@ fn heading_inlines_and_list_punctuation_stay_with_their_blocks() {
         "Use pnpm and docs"
     );
     assert_eq!(doc.lines[2].text(), "Next line");
-    assert_eq!(doc.lines[4].text(), "  • Read this.");
-    assert_eq!(doc.lines[5].text(), "  • Next");
+    assert_eq!(doc.lines[4].text(), "• Read this.");
+    assert_eq!(doc.lines[5].text(), "• Next");
 }
 
 #[test]

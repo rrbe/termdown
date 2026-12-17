@@ -151,7 +151,7 @@ pub(super) fn parse(md: &str, theme: Theme, image_dir: Option<&Path>) -> Rendere
             Event::SoftBreak | Event::HardBreak => {
                 blocks.flush();
                 if !blocks.lists.is_empty() {
-                    blocks.inline.prefix = "  ".repeat(blocks.lists.len() + 1);
+                    blocks.inline.prefix = "  ".repeat(blocks.lists.len());
                 }
             }
             Event::Text(t) => blocks.inline.push(&t),
@@ -200,7 +200,7 @@ impl Blocks {
     }
 
     fn start_item(&mut self) {
-        let indent = "  ".repeat(self.lists.len());
+        let indent = "  ".repeat(self.lists.len() - 1);
         self.inline.prefix = match self.lists.last_mut() {
             Some(Some(number)) => {
                 let prefix = format!("{indent}{number}. ");

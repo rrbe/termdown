@@ -68,61 +68,61 @@
 
   [1m3.1 Unordered, nested[0m
 
-    • Item 1
-    • Item 2
-      • Item 2a
-      • Item 2b
-        • Item 2b.i
-        • Item 2b.ii
-    • Item 3
+  • Item 1
+  • Item 2
+    • Item 2a
+    • Item 2b
+      • Item 2b.i
+      • Item 2b.ii
+  • Item 3
 
   [1m3.2 Ordered, nested[0m
 
-    1. Step one
-    2. Step two
-      1. Sub-step 2.1
-      2. Sub-step 2.2
-    3. Step three
+  1. Step one
+  2. Step two
+    1. Sub-step 2.1
+    2. Sub-step 2.2
+  3. Step three
 
   [1m3.3 中英混排列表[0m
 
-    • 第一项 (item 1)
-    • 第二项 (item 2)
-      • 嵌套 a / nested a
-      • 嵌套 b / nested b
+  • 第一项 (item 1)
+  • 第二项 (item 2)
+    • 嵌套 a / nested a
+    • 嵌套 b / nested b
 
   [1m4. Task lists[0m
 
   [1m4.1 Project TODO[0m
 
-    [✓] Setup project structure
-    [✓] Add markdown parser
-    [ ] Implement task list rendering
-    [ ] Add configuration options
-    [ ] Write documentation
+  [✓] Setup project structure
+  [✓] Add markdown parser
+  [ ] Implement task list rendering
+  [ ] Add configuration options
+  [ ] Write documentation
 
   [1m4.2 Nested tasks[0m
 
-    [✓] Phase 1
-      [✓] Design architecture
-      [✓] Write prototype
-      [ ] Code review
-    [ ] Phase 2
-      [ ] Performance optimization
-      [ ] Integration testing
+  [✓] Phase 1
+    [✓] Design architecture
+    [✓] Write prototype
+    [ ] Code review
+  [ ] Phase 2
+    [ ] Performance optimization
+    [ ] Integration testing
 
   [1m4.3 Mixed with regular list items & inline formatting[0m
 
-    1. Ordered item one
-    2. Ordered item two
+  1. Ordered item one
+  2. Ordered item two
 
-    [✓] Completed task
-    [ ] Pending task
-    • Regular list item (no checkbox)
-    [✓] Another done item
-    [✓] [9mCompleted and struck through[29m
-    [ ] Task with [1mbold[0m and [3mitalic[23m text
-    [ ] Task with [38;5;213m[48;5;236m inline code [0m
+  [✓] Completed task
+  [ ] Pending task
+  • Regular list item (no checkbox)
+  [✓] Another done item
+  [✓] [9mCompleted and struck through[29m
+  [ ] Task with [1mbold[0m and [3mitalic[23m text
+  [ ] Task with [38;5;213m[48;5;236m inline code [0m
 
   [1m5. Links[0m
 
@@ -262,13 +262,13 @@
 
   [1m11.2 Long line in a nested list[0m
 
-    • 顶级列表项 / Top-level list item
-      •
+  • 顶级列表项 / Top-level list item
+    •
   第二层项目，这一项里写一段非常长的中英混排正文，用来验证在嵌套列表内部软换行后续行是否能够正确缩进到列表项内容的起始列，而不是退到列表标记本身的位置
   — this nested item should wrap with its continuation lines aligned to the
   start of the item text, not to the bullet marker.
-        • 再嵌一层 / Deeper nest with another long line that should preserve
-  the deeper indent across wrapping. This continuation should be indented even
+      • 再嵌一层 / Deeper nest with another long line that should preserve the
+  deeper indent across wrapping. This continuation should be indented even
   further to the right than the previous item's continuation lines.
 
   [1m11.3 Long line in a blockquote[0m
@@ -292,10 +292,10 @@
 
   [1m12.1 Inline emoji[0m
 
-    • 单个 emoji: 😀 😎 ✨ 🚀
-    • 中英混排: Hello 世界 🌍
-    • 符号混排: ✅ Done · ⚠ Warning · ❌ Failed
-    • 常见 emoji 变体: ☀️ ❤️ ⭐️
+  • 单个 emoji: 😀 😎 ✨ 🚀
+  • 中英混排: Hello 世界 🌍
+  • 符号混排: ✅ Done · ⚠ Warning · ❌ Failed
+  • 常见 emoji 变体: ☀️ ❤️ ⭐️
 
   [1m12.2 Complex ZWJ sequences[0m
 
