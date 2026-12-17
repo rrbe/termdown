@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-12-17
+
+### Changed
+- Paragraphs reflow across Markdown soft breaks and use up to 100 terminal
+  columns. Wrapping keeps words and Chinese punctuation together and avoids
+  very short final lines where possible. Explicit line breaks stay in place.
+- Text headings sit closer to their content. Nested lists keep children
+  close to their parent and separate groups for easier scanning.
+- Inline code uses compact, theme-aware highlighting. Code blocks preserve
+  indentation and use a consistent background. Quotes use softer text and
+  continuous vertical bars.
+- Wide tables wrap within columns in the TUI and `--cat`. When any cell spans
+  multiple lines, all data rows have extra space between them.
+
+### Fixed
+- List continuations align with the item text, and instructions stay above
+  the code blocks they introduce.
+- Termdown checks for Kitty graphics support at startup and uses text
+  headings when the terminal cannot display images.
+
 ## [0.9.0] - 2026-12-12
 
 ### Added
@@ -194,6 +214,7 @@ First release published to [crates.io](https://crates.io/crates/termdown).
 Initial release: direct-output Markdown renderer with H1–H3 headings
 rasterized to PNG and painted via the Kitty graphics protocol.
 
+[0.10.0]: https://github.com/rrbe/termdown/releases/tag/v0.10.0
 [0.9.0]: https://github.com/rrbe/termdown/releases/tag/v0.9.0
 [0.8.0]: https://github.com/rrbe/termdown/releases/tag/v0.8.0
 [0.7.0]: https://github.com/rrbe/termdown/releases/tag/v0.7.0
