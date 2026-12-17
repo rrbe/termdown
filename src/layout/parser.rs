@@ -103,8 +103,6 @@ pub(super) fn parse(md: &str, theme: Theme, image_dir: Option<&Path>) -> Rendere
                 }
             }
             Event::Start(Tag::CodeBlock(kind)) => {
-                // Tight list items have no paragraph end before a fence.
-                blocks.flush();
                 blocks.gap(LineKind::Blank);
                 let lang = match kind {
                     CodeBlockKind::Fenced(info) if !info.is_empty() => Some(info.into_string()),
@@ -226,6 +224,11 @@ impl Blocks {
     }
 
     fn gap(&mut self, kind: LineKind) {
+        // Tight list items have no paragraph end before a child block.
+        // Keep a pending marker if the block itself starts the item.
+        if self.inline.has_content() {
+            self.flush();
+        }
         if self
             .doc
             .lines

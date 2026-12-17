@@ -317,6 +317,17 @@ fn list_text_precedes_its_fenced_code() {
 }
 
 #[test]
+fn tight_list_text_stays_separate_from_following_blocks() {
+    for block in ["> quote", "#### Title", "***", "| A |\n  |---|\n  | B |"] {
+        let doc = build_plain(&format!("- First\n  {block}\n- Last"));
+        assert_eq!(doc.lines[0].text(), "• First", "{block}");
+        assert_eq!(doc.lines.last().unwrap().text(), "• Last", "{block}");
+    }
+    let doc = build_plain("- > quote\n- Last");
+    assert_eq!(doc.lines[0].text(), "• quote");
+}
+
+#[test]
 fn renders_code_block_contents() {
     for (md, expected) in [
         ("```rust\nlet value = 42;\n```", vec!["let value = 42;"]),

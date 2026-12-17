@@ -66,6 +66,10 @@ pub(super) struct Inline {
 }
 
 impl Inline {
+    pub fn has_content(&self) -> bool {
+        !self.text.is_empty() || !self.spans.is_empty()
+    }
+
     pub fn push(&mut self, text: &str) {
         self.text.push_str(text);
     }
