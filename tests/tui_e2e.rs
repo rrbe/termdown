@@ -234,6 +234,29 @@ fn wrapped_list_text_aligns_with_the_first_word() {
 }
 
 #[test]
+fn prose_wraps_at_words_and_keeps_chinese_punctuation_with_text() {
+    let term = Terminal::open(
+        "Read this **example**\n一二三四五六，七\n一二三四五（六）\n\n- 一二三四五。",
+        size(12, 12, 16),
+    );
+    let rows: Vec<_> = (0..9).map(|i| term.row(i)).collect();
+    assert_eq!(
+        rows,
+        [
+            "Read this",
+            "example",
+            "一二三四五",
+            "六，七",
+            "一二三四五",
+            "（六）",
+            "",
+            "• 一二三四",
+            "  五。"
+        ]
+    );
+}
+
+#[test]
 fn multiline_siblings_get_one_gap_at_the_current_width() {
     let mut term = Terminal::open(
         "- A\n- B\n- hello world\n- C\n- D\n  more\n- E",

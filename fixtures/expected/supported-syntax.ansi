@@ -14,8 +14,8 @@
 
   [1m1. Headings[0m
 
-  This section exercises all six heading levels, depth nesting, repeated
-  titles, and
+  This section exercises all six heading levels, depth nesting, repeated titles,
+  and
   long-title wrapping — covering both the heading rasterizer and the TUI
   table-of-contents
   panel.
@@ -248,17 +248,17 @@
 
   [1m11. Long-text wrap & indent[0m
 
-  [38;5;240m│  [3;38;5;250mRoadmap feature — [38;5;213m[48;5;236m TODO.md [0m[0m
-  [38;5;240m│  [3;38;5;250m中"长文本换行时缩进的处理"。本节专门用于验证：长行换行后[0m
+  [38;5;240m│  [3;38;5;250mRoadmap feature — [38;5;213m[48;5;236m TODO.md [0m 中"长文本换行时缩进的处理"。本节专门用于验证：[0m
+  [38;5;240m│  [3;38;5;250m长行换行后[0m
   [38;5;240m│  [3;38;5;250m续行的缩进是否与首行对齐（特别是在列表、引用、标题里）。[0m
 
   [1m11.1 Long paragraph[0m
 
   This is a deliberately long English paragraph that should wrap multiple times
-  in a narrow terminal so we can verify that continuation lines start flush
-  with the left margin and do not get an accidental indent.
-  这是一段足够长的中文段落，用来验证终端窗口较窄时，软换行产生的续行应该与首行左对齐而不应该出现额外缩进，特别是混排了
-  emoji 🚀 与英文 ASCII 之后宽度计算仍然正确。
+  in a narrow terminal so we can verify that continuation lines start flush with
+  the left margin and do not get an accidental indent. 这是一段足够长的中文段
+  落，用来验证终端窗口较窄时，软换行产生的续行应该与首行左对齐而不应该出现额外缩
+  进，特别是混排了 emoji 🚀 与英文 ASCII 之后宽度计算仍然正确。
 
   [1m11.2 Long line in a nested list[0m
 
@@ -273,8 +273,8 @@
 
   [1m11.3 Long line in a blockquote[0m
 
-  [38;5;240m│  [3;38;5;250m引用块里的长行也需要正确换行：这是一段被包在 [38;5;213m[48;5;236m > [0m[0m
-  [38;5;240m│  [3;38;5;250m引用标记里的中英混排长文，软换行[0m
+  [38;5;240m│  [3;38;5;250m引用块里的长行也需要正确换行：这是一段被包在 [38;5;213m[48;5;236m > [0m 引用标记里的中英混排长文，[0m
+  [38;5;240m│  [3;38;5;250m软换行[0m
   [38;5;240m│  [3;38;5;250m后的续行需要与首行同一列对齐，而不应该跑到引用块外面去。And the same[0m
   [38;5;240m│  [3;38;5;250mexpectation in[0m
   [38;5;240m│  [3;38;5;250mEnglish — wrapped continuation lines must remain inside the blockquote[0m
@@ -303,9 +303,10 @@
 
   [1m12.3 Bidirectional & mixed-script paragraph[0m
 
-  正文仍然由终端自身字体渲染，所以这里主要用来对比标题图片化与正文文本化的表现差异。
-  Body text mixes 中文、English、ASCII punctuation, and emoji 🌍 within the
-  same line.
+  正文仍然由终端自身字体渲染，所以这里主要用来对比标题图片化与正文文本化的表现差
+  异。
+  Body text mixes 中文、English、ASCII punctuation, and emoji 🌍 within the same
+  line.
 
   [38;5;240m│  [3;38;5;250m引用块里也放几个字符：💡 🛠 📦[0m
 
@@ -340,8 +341,8 @@
 
   [1mEnd[0m
 
-  如果以上每一节都能正确（或按当前能力部分正确）渲染，termdown
-  的核心语法覆盖就达标了。
-  The snapshot baseline freezes what's "current" — when a roadmap feature
-  lands, the
+  如果以上每一节都能正确（或按当前能力部分正确）渲染，termdown 的核心语法覆盖就
+  达标了。
+  The snapshot baseline freezes what's "current" — when a roadmap feature lands,
+  the
   snapshot will diff and the new baseline records the improvement.

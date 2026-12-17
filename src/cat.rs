@@ -9,7 +9,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::config::Config;
 use crate::frontmatter;
-use crate::layout::{Color, LineKind, RenderedDoc, Span, Style};
+use crate::layout::{Color, Line, LineKind, RenderedDoc, Span, Style};
 use crate::render::{self, CellMetrics, CellPixels, CellSize};
 use crate::style::{
     display_width, Colors, BOLD_ON, DIM_ON, ITALIC_OFF, ITALIC_ON, RESET, STRIKETHROUGH_OFF,
@@ -182,21 +182,8 @@ fn write_line<W: Write>(
                 let _ = out.line(&render::kitty::display(&png, fit.scale, None));
             }
         }
-        LineKind::BlockQuote { depth } => {
-            write_paragraph(out, &line.spans, *depth as usize, term_width, colors);
-        }
-        LineKind::Body => {
-            write_paragraph(out, &line.spans, 0, term_width, colors);
-        }
-        LineKind::ListItem { .. } => {
-            let body = render_spans_ansi(&line.spans, colors);
-            line.wrap_text(&body, term_width, |indent, bytes| {
-                if indent == 0 {
-                    let _ = out.line(&body[bytes]);
-                } else {
-                    let _ = out.line(&format!("{:indent$}{}", "", &body[bytes]));
-                }
-            });
+        LineKind::BlockQuote { .. } | LineKind::Body | LineKind::ListItem { .. } => {
+            write_paragraph(out, line, term_width, colors);
         }
         LineKind::CodeBlock { .. } => {
             let text = render_spans_ansi(&line.spans, colors);
@@ -215,12 +202,15 @@ fn write_line<W: Write>(
 
 fn write_paragraph<W: Write>(
     out: &mut CatOutput<W>,
-    spans: &[Span],
-    quote_depth: usize,
+    line: &Line,
     term_width: usize,
     colors: &Colors,
 ) {
-    let body = render_spans_ansi(spans, colors);
+    let body = render_spans_ansi(&line.spans, colors);
+    let quote_depth = match line.kind {
+        LineKind::BlockQuote { depth } => usize::from(depth),
+        _ => 0,
+    };
     let prefix = if quote_depth > 0 {
         let bars: String = (0..quote_depth)
             .map(|_| format!("{}\u{2502}  ", colors.quote_bar))
@@ -235,33 +225,13 @@ fn write_paragraph<W: Write>(
     if max_text_width == 0 || display_width(&body) <= max_text_width {
         let _ = out.line(&format!("{prefix}{body}{suffix}"));
     } else {
-        for wrapped in wrap_text(&body, max_text_width) {
-            let _ = out.line(&format!("{prefix}{wrapped}{suffix}"));
-        }
+        // Preserve overlong tokens such as URLs in piped paragraphs.
+        let split_long_words =
+            out.wrap_width.is_some() || matches!(line.kind, LineKind::ListItem { .. });
+        line.wrap_text(&body, max_text_width, split_long_words, |indent, bytes| {
+            let _ = out.line(&format!("{prefix}{:indent$}{}{suffix}", "", &body[bytes]));
+        });
     }
-}
-
-fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut current = String::new();
-    let mut current_width: usize = 0;
-    for word in text.split_inclusive(' ') {
-        let w = display_width(word);
-        if current_width + w > max_width && !current.is_empty() {
-            lines.push(current.trim_end().to_string());
-            current = String::new();
-            current_width = 0;
-        }
-        current.push_str(word);
-        current_width += w;
-    }
-    if !current.is_empty() {
-        lines.push(current);
-    }
-    if lines.is_empty() {
-        lines.push(text.to_string());
-    }
-    lines
 }
 
 fn render_spans_ansi(spans: &[Span], colors: &Colors) -> String {
@@ -441,12 +411,36 @@ mod tests {
         );
     }
 
-    // ── wrap_text tests (migrated from markdown.rs) ──────────────────────────
+    fn piped_lines(text: &str, width: usize) -> Vec<String> {
+        let line = Line {
+            kind: LineKind::Body,
+            spans: vec![Span::Text {
+                content: text.into(),
+                style: Style::default(),
+            }],
+        };
+        let mut out = CatOutput {
+            inner: Vec::new(),
+            margin: b"",
+            wrap_width: None,
+        };
+        write_paragraph(
+            &mut out,
+            &line,
+            width,
+            &Colors::for_theme(crate::theme::Theme::Dark),
+        );
+        String::from_utf8(out.inner)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
 
     #[test]
     fn wrap_text_keeps_single_overlong_word_intact() {
         assert_eq!(
-            wrap_text("supercalifragilistic", 5),
+            piped_lines("supercalifragilistic", 5),
             vec!["supercalifragilistic"]
         );
     }
@@ -454,18 +448,13 @@ mod tests {
     #[test]
     fn wrap_text_uses_display_width_when_ansi_and_wide_chars_are_present() {
         let text = format!("{BOLD_ON}你好{RESET} world");
-        let lines = wrap_text(&text, 6);
+        let lines = piped_lines(&text, 6);
 
         assert_eq!(lines.len(), 2);
         assert_eq!(strip_ansi(&lines[0]), "你好");
         assert_eq!(strip_ansi(&lines[1]), "world");
         assert!(lines.iter().all(|line| display_width(line) <= 6));
     }
-
-    // ── write_paragraph wrapping (adapted from markdown::flush_line) ─────────
-    // The old `flush_line` took a `&mut String` directly; the new equivalent is
-    // `write_paragraph` which takes a `&[Span]`.  We test the same invariant:
-    // quoted content that overflows is word-wrapped and the buffer is consumed.
 
     #[test]
     fn write_paragraph_wraps_quoted_content() {
@@ -487,7 +476,11 @@ mod tests {
 
         // width=8, quote_depth=1 → prefix width = 1*3 = 3, max_text_width =
         // 8 - 3 = 5. Each word ("alpha"/"beta"/"gamma") is on its own line.
-        write_paragraph(&mut out, &spans, 1, 8, &colors);
+        let line = Line {
+            kind: LineKind::BlockQuote { depth: 1 },
+            spans,
+        };
+        write_paragraph(&mut out, &line, 8, &colors);
 
         let got = String::from_utf8(out.inner).unwrap();
         let prefix = format!("{}\u{2502}  {}", colors.quote_bar, colors.quote_text);

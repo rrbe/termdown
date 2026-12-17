@@ -112,7 +112,13 @@ impl Line {
 
     /// Keep visual padding out of search and link byte ranges. List items
     /// reserve their marker width on each continuation.
-    pub fn wrap_text(&self, text: &str, width: usize, mut emit: impl FnMut(usize, Range<usize>)) {
+    pub fn wrap_text(
+        &self,
+        text: &str,
+        width: usize,
+        split_long_words: bool,
+        mut emit: impl FnMut(usize, Range<usize>),
+    ) {
         let prefix = match self.kind {
             LineKind::ListItem { .. } => self.spans[0].content(),
             _ => "",
@@ -121,7 +127,8 @@ impl Line {
         let mut start = 0;
         let mut padding = 0;
         let mut used = 0;
-        let mut space = None;
+        let mut boundary = None;
+        let mut previous = "";
         let mut rest = text;
         while !rest.is_empty() {
             let offset = text.len() - rest.len();
@@ -133,27 +140,39 @@ impl Line {
             for (i, glyph) in part.grapheme_indices(true) {
                 let i = offset + i;
                 let cells = glyph.width();
-                // Prefer whole words. A wide character can break directly
-                // at the edge, even after a long run without spaces.
-                if cells == 2 {
-                    space = None;
-                } else if glyph == " " && i > prefix.len() && i > start {
-                    space = Some((i, used + 1));
+                // A space is consumed at a break. Between wide characters
+                // keep the glyphs, attaching punctuation to its phrase.
+                if i > prefix.len() && i > start {
+                    if glyph == " " {
+                        boundary = Some((i, i + 1, used + 1));
+                    } else if previous != " "
+                        && (cells == 2 || previous.width() == 2)
+                        && !"（《〈「『【“‘(".contains(previous)
+                        && !"，。！？：；、）》〉」』】”’…,.!?:;)".contains(glyph)
+                    {
+                        boundary = Some((i, i, used));
+                    }
                 }
-                if used + cells > width && i > start {
-                    if let Some((at, after)) = space.take() {
-                        emit(padding, start..at);
-                        start = at + 1;
-                        used = used + cells - after;
-                    } else {
+                previous = glyph;
+                used += cells;
+                if used > width && i > start {
+                    if let Some((end, next, consumed)) =
+                        boundary.take().filter(|&(_, _, consumed)| {
+                            !split_long_words || used - consumed + indent <= width
+                        })
+                    {
+                        emit(padding, start..end);
+                        start = next;
+                        used -= consumed;
+                    } else if split_long_words {
                         emit(padding, start..i);
                         start = i;
                         used = cells;
+                    } else {
+                        continue;
                     }
                     padding = indent;
                     used += padding;
-                } else {
-                    used += cells;
                 }
             }
         }

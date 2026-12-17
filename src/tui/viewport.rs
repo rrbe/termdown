@@ -378,11 +378,12 @@ impl Viewport {
                 }
                 if matches!(
                     logical.kind,
-                    LineKind::ListItem { .. }
+                    LineKind::Body
+                        | LineKind::ListItem { .. }
                         | LineKind::Heading { .. }
                         | LineKind::BlockQuote { .. }
                 ) {
-                    logical.wrap_text(&text, width, |padding, bytes| {
+                    logical.wrap_text(&text, width, true, |padding, bytes| {
                         out.push(VisualLine::Text {
                             line,
                             bytes,
@@ -456,13 +457,18 @@ fn wrap_table(
             continue;
         }
         let mut row = 0;
-        logical.wrap_text(&text[column.bytes.clone()], column.width, |_, bytes| {
-            if row == rows.len() {
-                rows.push(blank.clone());
-            }
-            rows[row][index].bytes = start + bytes.start..start + bytes.end;
-            row += 1;
-        });
+        logical.wrap_text(
+            &text[column.bytes.clone()],
+            column.width,
+            true,
+            |_, bytes| {
+                if row == rows.len() {
+                    rows.push(blank.clone());
+                }
+                rows[row][index].bytes = start + bytes.start..start + bytes.end;
+                row += 1;
+            },
+        );
     }
     out.extend(
         rows.into_iter()
