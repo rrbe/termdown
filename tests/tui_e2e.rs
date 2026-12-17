@@ -183,6 +183,22 @@ fn opening_contents_keeps_the_paragraph_at_the_top() {
 }
 
 #[test]
+fn wrapped_list_text_aligns_with_the_first_word() {
+    let term = Terminal::open(
+        "- abcdefghij尾\n  - abcdefgh尾\n- [x] abcdefgh尾\n  task\n\n10. abcdefgh尾\n    next",
+        size(13, 12, 16),
+    );
+    assert_eq!(term.row(0), "• abcdefghij");
+    assert_eq!(term.row(1), "  尾");
+    assert_eq!(term.row(2), "  • abcdefgh");
+    assert_eq!(term.row(3), "    尾");
+    assert_eq!(term.row(5), "    尾");
+    assert_eq!(term.row(6), "    task");
+    assert_eq!(term.row(9), "    尾");
+    assert_eq!(term.row(10), "    next");
+}
+
+#[test]
 fn reflow_round_trip_keeps_the_offset_inside_a_paragraph() {
     let body: String = (0..400).map(|n| format!("{n:03} ")).collect();
     let mut term = Terminal::open(&body, size(9, 64, 16));

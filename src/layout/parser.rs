@@ -1,6 +1,7 @@
 use std::path::Path;
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use unicode_width::UnicodeWidthStr;
 
 use super::html::{self, HtmlFragment};
 use super::inline::{self, ImageSource, Inline};
@@ -83,7 +84,10 @@ pub(super) fn parse(md: &str, theme: Theme, image_dir: Option<&Path>) -> Rendere
                 } else {
                     blocks.flush();
                 }
-                blocks.lists.push(start);
+                blocks.lists.push(ListState {
+                    next: start,
+                    indent: 0,
+                });
             }
             Event::End(TagEnd::List(..)) => {
                 blocks.lists.pop();
@@ -150,9 +154,6 @@ pub(super) fn parse(md: &str, theme: Theme, image_dir: Option<&Path>) -> Rendere
             },
             Event::SoftBreak | Event::HardBreak => {
                 blocks.flush();
-                if !blocks.lists.is_empty() {
-                    blocks.inline.prefix = "  ".repeat(blocks.lists.len());
-                }
             }
             Event::Text(t) => blocks.inline.push(&t),
             Event::Start(Tag::Strong) => blocks.inline.format(|style| style.bold = true),
@@ -178,13 +179,17 @@ pub(super) fn parse(md: &str, theme: Theme, image_dir: Option<&Path>) -> Rendere
     blocks.doc
 }
 
+struct ListState {
+    next: Option<u64>,
+    indent: usize,
+}
+
 #[derive(Default)]
 struct Blocks {
     doc: RenderedDoc,
     inline: Inline,
     quote_depth: u8,
-    /// Each list holds the next number, or None for a bullet list.
-    lists: Vec<Option<u64>>,
+    lists: Vec<ListState>,
     paragraph_end: Option<usize>,
 }
 
@@ -201,13 +206,13 @@ impl Blocks {
 
     fn start_item(&mut self) {
         let indent = "  ".repeat(self.lists.len() - 1);
-        self.inline.prefix = match self.lists.last_mut() {
-            Some(Some(number)) => {
+        self.inline.prefix = match self.lists.last_mut().unwrap().next.as_mut() {
+            Some(number) => {
                 let prefix = format!("{indent}{number}. ");
                 *number += 1;
                 prefix
             }
-            _ => format!("{indent}• "),
+            None => format!("{indent}• "),
         };
     }
 
@@ -255,6 +260,14 @@ impl Blocks {
 
     /// Emit only actual content. A pending list marker alone is not an item.
     fn flush(&mut self) -> bool {
+        // Each level keeps its own text column when a nested list ends.
+        if let Some(list) = self.lists.last_mut() {
+            if self.inline.prefix.is_empty() {
+                self.inline.prefix = " ".repeat(list.indent);
+            } else {
+                list.indent = self.inline.prefix.width();
+            }
+        }
         let spans = self.inline.take();
         if spans.is_empty() {
             return false;

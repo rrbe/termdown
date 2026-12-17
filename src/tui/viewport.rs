@@ -11,8 +11,15 @@ use crate::render::{CellMetrics, CellSize, ImageFit, ImageScale};
 /// byte offsets into the same line text searched by SearchState.
 #[derive(Debug, Clone)]
 pub enum VisualLine {
-    Text { line: usize, bytes: Range<usize> },
-    Image { line: usize, row: u16 },
+    Text {
+        line: usize,
+        bytes: Range<usize>,
+        indent: usize,
+    },
+    Image {
+        line: usize,
+        row: u16,
+    },
     Metadata(MetadataVisualRow),
     MetadataGap,
 }
@@ -140,7 +147,7 @@ impl Viewport {
             Some(VisualLine::Metadata(_) | VisualLine::MetadataGap) => {
                 self.top.min(metadata_rows.saturating_sub(1))
             }
-            Some(VisualLine::Text { line, bytes }) => {
+            Some(VisualLine::Text { line, bytes, .. }) => {
                 self.row_at(*line, bytes.start, 0).unwrap_or(self.top)
             }
             Some(VisualLine::Image { line, row }) => {
@@ -340,6 +347,16 @@ impl Viewport {
                 && !matches!(logical.kind, LineKind::Heading { .. } | LineKind::Table)
                 && text.width() > width
             {
+                if matches!(logical.kind, LineKind::ListItem { .. }) {
+                    logical.wrap_list(&text, width, |indent, bytes| {
+                        out.push(VisualLine::Text {
+                            line,
+                            bytes,
+                            indent,
+                        });
+                    });
+                    continue;
+                }
                 let mut used = 0;
                 for (i, glyph) in text.grapheme_indices(true) {
                     let cells = glyph.width();
@@ -347,6 +364,7 @@ impl Viewport {
                         out.push(VisualLine::Text {
                             line,
                             bytes: start..i,
+                            indent: 0,
                         });
                         start = i;
                         used = 0;
@@ -357,6 +375,7 @@ impl Viewport {
             out.push(VisualLine::Text {
                 line,
                 bytes: start..text.len(),
+                indent: 0,
             });
         }
     }

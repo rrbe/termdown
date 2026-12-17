@@ -279,18 +279,26 @@ pub(super) fn draw(
                 active.viewport.width as usize,
             ),
             VisualLine::MetadataGap | VisualLine::Image { .. } => RLine::default(),
-            VisualLine::Text { line, bytes } => {
+            VisualLine::Text {
+                line,
+                bytes,
+                indent,
+            } => {
                 let matches = active
                     .search
                     .iter()
                     .flat_map(|s| s.visible_matches(*line, bytes));
-                RLine::from(clipped_spans(
+                let mut spans = clipped_spans(
                     &active.doc.lines[*line],
                     bytes.start,
                     bytes.end,
                     matches,
                     app.theme.base,
-                ))
+                );
+                if *indent > 0 {
+                    spans.insert(0, RSpan::raw(" ".repeat(*indent)));
+                }
+                RLine::from(spans)
             }
         };
         rendered.push(row);

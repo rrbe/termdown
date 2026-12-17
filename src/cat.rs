@@ -189,10 +189,14 @@ fn write_line<W: Write>(
             write_paragraph(out, &line.spans, 0, term_width, colors);
         }
         LineKind::ListItem { .. } => {
-            // Layout has already baked the indent and bullet/number marker
-            // into the first text span.
             let body = render_spans_ansi(&line.spans, colors);
-            wrap_and_write(out, &body, term_width);
+            line.wrap_list(&body, term_width, |indent, bytes| {
+                if indent == 0 {
+                    let _ = out.line(&body[bytes]);
+                } else {
+                    let _ = out.line(&format!("{:indent$}{}", "", &body[bytes]));
+                }
+            });
         }
         LineKind::CodeBlock { .. } => {
             let text = render_spans_ansi(&line.spans, colors);
@@ -234,16 +238,6 @@ fn write_paragraph<W: Write>(
         for wrapped in wrap_text(&body, max_text_width) {
             let _ = out.line(&format!("{prefix}{wrapped}{suffix}"));
         }
-    }
-}
-
-fn wrap_and_write<W: Write>(out: &mut CatOutput<W>, text: &str, term_width: usize) {
-    if display_width(text) <= term_width {
-        let _ = out.line(text);
-        return;
-    }
-    for wrapped in wrap_text(text, term_width) {
-        let _ = out.line(&wrapped);
     }
 }
 

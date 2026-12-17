@@ -1,6 +1,8 @@
 use crate::frontmatter::MetadataInfo;
 use crate::render::{CellPixels, DocumentImage};
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, ops::Range, sync::Arc};
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RenderedDoc {
@@ -92,6 +94,55 @@ impl Line {
             [] => Cow::Borrowed(""),
             [span] => Cow::Borrowed(span.content()),
             spans => Cow::Owned(spans.iter().map(Span::content).collect()),
+        }
+    }
+
+    /// The first span holds the marker or the indentation of an explicit
+    /// continuation. Keep visual padding out of search and link byte ranges.
+    pub fn wrap_list(&self, text: &str, width: usize, mut emit: impl FnMut(usize, Range<usize>)) {
+        let prefix = self.spans[0].content();
+        let indent = prefix.width().min(width.saturating_sub(2));
+        let mut start = 0;
+        let mut padding = 0;
+        let mut used = 0;
+        let mut space = None;
+        let mut rest = text;
+        while !rest.is_empty() {
+            let offset = text.len() - rest.len();
+            let (part, tail) = crate::style::next_ansi_part(rest);
+            rest = tail;
+            if part.starts_with('\x1b') {
+                continue;
+            }
+            for (i, glyph) in part.grapheme_indices(true) {
+                let i = offset + i;
+                let cells = glyph.width();
+                // Prefer whole words. A wide character can break directly
+                // at the edge, even after a long run without spaces.
+                if cells == 2 {
+                    space = None;
+                } else if glyph == " " && i > prefix.len() && i > start {
+                    space = Some((i, used + 1));
+                }
+                if used + cells > width && i > start {
+                    if let Some((at, after)) = space.take() {
+                        emit(padding, start..at);
+                        start = at + 1;
+                        used = used + cells - after;
+                    } else {
+                        emit(padding, start..i);
+                        start = i;
+                        used = cells;
+                    }
+                    padding = indent;
+                    used += padding;
+                } else {
+                    used += cells;
+                }
+            }
+        }
+        if start < text.len() {
+            emit(padding, start..text.len());
         }
     }
 }
