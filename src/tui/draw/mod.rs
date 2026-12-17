@@ -242,6 +242,7 @@ pub(super) fn draw(
     cell_pixels: CellMetrics,
 ) -> HashMap<u32, kitty::Placement> {
     use ratatui::layout::{Constraint, Direction, Layout};
+    use ratatui::style::Stylize;
 
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -295,8 +296,18 @@ pub(super) fn draw(
                     matches,
                     app.theme.base,
                 );
-                if *indent > 0 {
-                    spans.insert(0, RSpan::raw(" ".repeat(*indent)));
+                match active.doc.lines[*line].kind {
+                    layout::LineKind::HorizontalRule => {
+                        spans.push(
+                            RSpan::raw(crate::style::horizontal_rule(body_area.width.into())).dim(),
+                        );
+                    }
+                    layout::LineKind::BlockQuote { .. } => {
+                        let bars: String = "│  ".chars().cycle().take(*indent).collect();
+                        spans.insert(0, RSpan::raw(bars).dim());
+                    }
+                    _ if *indent > 0 => spans.insert(0, RSpan::raw(" ".repeat(*indent))),
+                    _ => {}
                 }
                 RLine::from(spans)
             }

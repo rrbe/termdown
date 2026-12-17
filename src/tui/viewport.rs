@@ -341,6 +341,13 @@ impl Viewport {
                 out.extend((0..fit.rows).map(|row| VisualLine::Image { line, row }));
                 continue;
             }
+            let indent = match logical.kind {
+                LineKind::BlockQuote { depth } => {
+                    (usize::from(depth) * 3).min(width.saturating_sub(2))
+                }
+                _ => 0,
+            };
+            let width = width - indent;
             let text = logical.text();
             let mut start = 0;
             if width > 0
@@ -364,7 +371,7 @@ impl Viewport {
                         out.push(VisualLine::Text {
                             line,
                             bytes: start..i,
-                            indent: 0,
+                            indent,
                         });
                         start = i;
                         used = 0;
@@ -375,7 +382,7 @@ impl Viewport {
             out.push(VisualLine::Text {
                 line,
                 bytes: start..text.len(),
-                indent: 0,
+                indent,
             });
         }
     }

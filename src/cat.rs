@@ -154,8 +154,8 @@ fn write_line<W: Write>(
             let _ = out.line("");
         }
         LineKind::HorizontalRule => {
-            let width = term_width.min(62).saturating_sub(2).max(1);
-            let _ = out.line(&format!("{DIM_ON}{}{RESET}", "\u{2500}".repeat(width)));
+            let rule = crate::style::horizontal_rule(term_width);
+            let _ = out.line(&format!("{DIM_ON}{rule}{RESET}"));
         }
 
         LineKind::Heading {

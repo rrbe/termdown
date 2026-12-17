@@ -134,6 +134,10 @@ impl Colors {
 
 // ─── ANSI Utilities ─────────────────────────────────────────────────────────
 
+pub fn horizontal_rule(width: usize) -> String {
+    "─".repeat(width.min(62).saturating_sub(2).max(1))
+}
+
 /// Take a run of text or one complete ANSI escape, leaving its bytes intact.
 pub fn next_ansi_part(s: &str) -> (&str, &str) {
     let end = if let Some(csi) = s.strip_prefix("\x1b[") {

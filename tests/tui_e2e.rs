@@ -183,6 +183,16 @@ fn opening_contents_keeps_the_paragraph_at_the_top() {
 }
 
 #[test]
+fn quote_bars_follow_wrapped_text_and_rules_are_visible() {
+    let term = Terminal::open("> First\n> > 你好世界\n\n---\n\nAfter", size(10, 12, 16));
+    assert_eq!(term.row(0), "│  First");
+    assert_eq!(term.row(1), "│  │  你好世");
+    assert_eq!(term.row(2), "│  │  界");
+    assert_eq!(term.row(4), "──────────");
+    assert_eq!(term.row(6), "After");
+}
+
+#[test]
 fn wrapped_list_text_aligns_with_the_first_word() {
     let term = Terminal::open(
         "- abcdefghij尾\n  - abcdefgh尾\n- [x] abcdefgh尾\n  task\n\n10. abcdefgh尾\n    next",
