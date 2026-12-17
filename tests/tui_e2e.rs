@@ -183,6 +183,31 @@ fn opening_contents_keeps_the_paragraph_at_the_top() {
 }
 
 #[test]
+fn long_text_headings_wrap_in_the_reading_pane() {
+    let mut term = Terminal::open("#### 12345678901中文标题\n\nAfter", size(9, 12, 16));
+    assert_eq!(term.row(0), "12345678901");
+    assert_eq!(term.row(1), "中文标题");
+    term.resize(size(9, 26, 16));
+    term.wait("heading fits again", |t| t.row(0) == "12345678901中文标题");
+}
+
+#[test]
+fn wide_tables_wrap_cells_and_keep_the_last_column_visible() {
+    let mut term = Terminal::open(
+        "| ID | Description | State |\n|---|---|---|\n| A | 一二三四五六七八九十 | Ready |",
+        size(12, 24, 16),
+    );
+    assert!(term.row(0).ends_with("State"));
+    assert!(term.row(2).ends_with("Ready"));
+    assert!(term.row(3).contains("六七八九十"));
+    term.resize(size(12, 50, 16));
+    term.wait("table fits again", |t| {
+        t.row(2).contains("一二三四五六七八九十")
+    });
+    assert!(term.row(2).ends_with("Ready"));
+}
+
+#[test]
 fn quote_bars_follow_wrapped_text_and_rules_are_visible() {
     let term = Terminal::open("> First\n> > 你好世界\n\n---\n\nAfter", size(10, 12, 16));
     assert_eq!(term.row(0), "│  First");

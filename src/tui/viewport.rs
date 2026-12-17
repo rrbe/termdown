@@ -4,7 +4,7 @@
 
 use std::ops::Range;
 
-use crate::layout::{LineKind, RenderedDoc, Span};
+use crate::layout::{Line, LineKind, RenderedDoc, Span, TableCell};
 use crate::render::{CellMetrics, CellSize, ImageFit, ImageScale};
 
 /// Only text and image rows refer to the document. Text ranges are UTF-8
@@ -15,6 +15,10 @@ pub enum VisualLine {
         line: usize,
         bytes: Range<usize>,
         indent: usize,
+    },
+    Table {
+        line: usize,
+        cells: Vec<TableCell>,
     },
     Image {
         line: usize,
@@ -27,7 +31,9 @@ pub enum VisualLine {
 impl VisualLine {
     pub fn logical(&self) -> Option<usize> {
         match self {
-            Self::Text { line, .. } | Self::Image { line, .. } => Some(*line),
+            Self::Text { line, .. } | Self::Table { line, .. } | Self::Image { line, .. } => {
+                Some(*line)
+            }
             Self::Metadata(_) | Self::MetadataGap => None,
         }
     }
@@ -150,6 +156,13 @@ impl Viewport {
             Some(VisualLine::Text { line, bytes, .. }) => {
                 self.row_at(*line, bytes.start, 0).unwrap_or(self.top)
             }
+            Some(VisualLine::Table { line, cells }) => {
+                let byte = cells
+                    .iter()
+                    .find(|cell| !cell.bytes.is_empty())
+                    .map_or(0, |cell| cell.bytes.start);
+                self.row_at(*line, byte, 0).unwrap_or(self.top)
+            }
             Some(VisualLine::Image { line, row }) => {
                 self.row_at(*line, 0, *row).unwrap_or(self.top)
             }
@@ -242,6 +255,14 @@ impl Viewport {
         if rows.is_empty() {
             return None;
         }
+        // A wrapped table row has one disjoint byte range per column.
+        if matches!(self.visual_lines[rows.start], VisualLine::Table { .. }) {
+            let offset = self.visual_lines[rows.clone()].iter().position(|row| {
+                matches!(row, VisualLine::Table { cells, .. }
+                    if cells.iter().any(|cell| cell.bytes.contains(&byte)))
+            });
+            return Some(rows.start + offset.unwrap_or(0));
+        }
         let count = self.visual_lines[rows.clone()].partition_point(|row| match row {
             VisualLine::Text { bytes, .. } => bytes.start <= byte,
             VisualLine::Image { row, .. } => *row <= image_row,
@@ -273,22 +294,23 @@ impl Viewport {
             let Some(line) = group[0].logical() else {
                 continue;
             };
-            let visible = match (&group[0], &group[group.len() - 1]) {
-                (VisualLine::Text { bytes: first, .. }, VisualLine::Text { bytes: last, .. }) => {
-                    Some(first.start..last.end)
-                }
-                _ => None,
-            };
             let mut start = 0;
             for spans in doc.lines[line].spans.chunk_by(Span::same_link) {
                 let end = start + spans.iter().map(|s| s.content().len()).sum::<usize>();
                 if let Span::Link { url, .. } = &spans[0] {
-                    if visible.as_ref().is_none_or(|bytes| {
+                    let overlaps = |bytes: &Range<usize>| {
                         if start == end {
                             (bytes.start..=bytes.end).contains(&start)
                         } else {
                             start < bytes.end && end > bytes.start
                         }
+                    };
+                    if group.iter().any(|row| match row {
+                        VisualLine::Text { bytes, .. } => overlaps(bytes),
+                        VisualLine::Table { cells, .. } => {
+                            cells.iter().any(|cell| overlaps(&cell.bytes))
+                        }
+                        _ => true,
                     }) {
                         let label = spans.iter().map(Span::content).collect();
                         links.push((label, url.to_string()));
@@ -350,16 +372,21 @@ impl Viewport {
             let width = width - indent;
             let text = logical.text();
             let mut start = 0;
-            if width > 0
-                && !matches!(logical.kind, LineKind::Heading { .. } | LineKind::Table)
-                && text.width() > width
-            {
-                if matches!(logical.kind, LineKind::ListItem { .. }) {
-                    logical.wrap_list(&text, width, |indent, bytes| {
+            if width > 0 && text.width() > width {
+                if wrap_table(out, line, logical, &text, width) {
+                    continue;
+                }
+                if matches!(
+                    logical.kind,
+                    LineKind::ListItem { .. }
+                        | LineKind::Heading { .. }
+                        | LineKind::BlockQuote { .. }
+                ) {
+                    logical.wrap_text(&text, width, |padding, bytes| {
                         out.push(VisualLine::Text {
                             line,
                             bytes,
-                            indent,
+                            indent: indent + padding,
                         });
                     });
                     continue;
@@ -386,6 +413,62 @@ impl Viewport {
             });
         }
     }
+}
+
+/// Leave short columns at their natural widths and share the remaining
+/// space among longer ones. Below two cells per column, wrap as plain text.
+fn wrap_table(
+    out: &mut Vec<VisualLine>,
+    line: usize,
+    logical: &Line,
+    text: &str,
+    width: usize,
+) -> bool {
+    let LineKind::Table { cells, divider } = &logical.kind else {
+        return false;
+    };
+    let mut available = width.saturating_sub(3 * cells.len().saturating_sub(1));
+    if available < 2 * cells.len() {
+        return false;
+    }
+    let mut order: Vec<_> = (0..cells.len()).collect();
+    order.sort_by_key(|&i| cells[i].width);
+    let mut columns = cells.to_vec();
+    for (n, i) in order.into_iter().enumerate() {
+        let column = &mut columns[i];
+        column.width = column.width.min(available / (cells.len() - n));
+        available -= column.width;
+    }
+
+    // Split each column independently, retaining offsets into the original row.
+    let blank: Vec<_> = columns
+        .iter()
+        .map(|cell| TableCell {
+            width: cell.width,
+            bytes: cell.bytes.end..cell.bytes.end,
+        })
+        .collect();
+    let mut rows = vec![blank.clone()];
+    for (index, column) in columns.iter().enumerate() {
+        let start = column.bytes.start;
+        if *divider {
+            rows[0][index].bytes = start..start + column.width * '─'.len_utf8();
+            continue;
+        }
+        let mut row = 0;
+        logical.wrap_text(&text[column.bytes.clone()], column.width, |_, bytes| {
+            if row == rows.len() {
+                rows.push(blank.clone());
+            }
+            rows[row][index].bytes = start + bytes.start..start + bytes.end;
+            row += 1;
+        });
+    }
+    out.extend(
+        rows.into_iter()
+            .map(|cells| VisualLine::Table { line, cells }),
+    );
+    true
 }
 
 fn metadata_visual_lines(
@@ -673,23 +756,21 @@ mod tests {
     }
 
     #[test]
-    fn wrap_leaves_table_lines_intact() {
-        use crate::layout::{Line, LineKind, Span, Style};
-        let doc = RenderedDoc {
-            lines: vec![Line {
-                spans: vec![Span::Text {
-                    content: "col1 | col2 | col3 | col4 | col5 | col6".into(),
-                    style: Style::default(),
-                }],
-                kind: LineKind::Table,
-            }],
-            headings: vec![],
-            images: vec![],
-            metadata: None,
-        };
-        let mut vp = Viewport::new(10, 20);
+    fn links_in_wrapped_table_cells_follow_the_visible_rows() {
+        let doc = crate::layout::build(
+            "| Name | Value |\n|---|---|\n| [A](a.md) | 12345678901234567890[tail](b.md) |",
+            &crate::config::Config::default(),
+            crate::theme::Theme::Dark.into(),
+            false,
+            None,
+        );
+        let mut vp = Viewport::new(1, 16);
         vp.ensure_wrap(&doc, false, false);
-        assert_eq!(vp.total_visual_lines(), 1, "table lines should not wrap");
+        let row = doc.lines.last().unwrap().text();
+        vp.center_on_match(2, row.find("tail").unwrap());
+        assert_eq!(vp.visible_links(&doc), [("tail".into(), "b.md".into())]);
+        vp.center_on_match(2, 0);
+        assert_eq!(vp.visible_links(&doc), [("A".into(), "a.md".into())]);
     }
 
     #[test]

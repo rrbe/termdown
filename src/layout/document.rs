@@ -97,10 +97,13 @@ impl Line {
         }
     }
 
-    /// The first span holds the marker or the indentation of an explicit
-    /// continuation. Keep visual padding out of search and link byte ranges.
-    pub fn wrap_list(&self, text: &str, width: usize, mut emit: impl FnMut(usize, Range<usize>)) {
-        let prefix = self.spans[0].content();
+    /// Keep visual padding out of search and link byte ranges. List items
+    /// reserve their marker width on each continuation.
+    pub fn wrap_text(&self, text: &str, width: usize, mut emit: impl FnMut(usize, Range<usize>)) {
+        let prefix = match self.kind {
+            LineKind::ListItem { .. } => self.spans[0].content(),
+            _ => "",
+        };
         let indent = prefix.width().min(width.saturating_sub(2));
         let mut start = 0;
         let mut padding = 0;
@@ -161,6 +164,13 @@ impl Span {
     }
 }
 
+/// Byte range within a table row, excluding column padding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableCell {
+    pub bytes: Range<usize>,
+    pub width: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LineKind {
     Body,
@@ -181,7 +191,10 @@ pub enum LineKind {
     ListItem {
         depth: u8,
     },
-    Table,
+    Table {
+        cells: Vec<TableCell>,
+        divider: bool,
+    },
     HorizontalRule,
     Blank,
     /// Separator between a regular paragraph and a third-level heading.

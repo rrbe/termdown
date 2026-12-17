@@ -6,7 +6,7 @@ mod inline;
 mod parser;
 mod table;
 
-pub use document::{Color, HeadingEntry, Line, LineKind, RenderedDoc, Span, Style};
+pub use document::{Color, HeadingEntry, Line, LineKind, RenderedDoc, Span, Style, TableCell};
 
 use rayon::prelude::*;
 use std::path::Path;

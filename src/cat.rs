@@ -190,7 +190,7 @@ fn write_line<W: Write>(
         }
         LineKind::ListItem { .. } => {
             let body = render_spans_ansi(&line.spans, colors);
-            line.wrap_list(&body, term_width, |indent, bytes| {
+            line.wrap_text(&body, term_width, |indent, bytes| {
                 if indent == 0 {
                     let _ = out.line(&body[bytes]);
                 } else {
@@ -206,7 +206,7 @@ fn write_line<W: Write>(
                 let _ = out.line("");
             }
         }
-        LineKind::Table => {
+        LineKind::Table { .. } => {
             let rendered = render_spans_ansi(&line.spans, colors);
             let _ = out.line(&rendered);
         }

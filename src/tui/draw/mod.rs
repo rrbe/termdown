@@ -267,6 +267,19 @@ pub(super) fn draw(
         .ensure_wrap(&active.doc, show_metadata, active.metadata_expanded);
     let active = app.active();
 
+    let render_text = |line: usize, bytes: &std::ops::Range<usize>| {
+        let matches = active
+            .search
+            .iter()
+            .flat_map(|s| s.visible_matches(line, bytes));
+        clipped_spans(
+            &active.doc.lines[line],
+            bytes.start,
+            bytes.end,
+            matches,
+            app.theme.base,
+        )
+    };
     let mut rendered = Vec::with_capacity(active.viewport.visible().len());
     for visual in active.viewport.visible() {
         let row = match visual {
@@ -280,22 +293,31 @@ pub(super) fn draw(
                 active.viewport.width as usize,
             ),
             VisualLine::MetadataGap | VisualLine::Image { .. } => RLine::default(),
+            VisualLine::Table { line, cells } => {
+                let divider = matches!(
+                    active.doc.lines[*line].kind,
+                    layout::LineKind::Table { divider: true, .. }
+                );
+                let mut spans = Vec::new();
+                for (index, cell) in cells.iter().enumerate() {
+                    if index > 0 {
+                        spans.push(RSpan::raw(if divider { " ┼ " } else { " │ " }).dim());
+                    }
+                    let content = render_text(*line, &cell.bytes);
+                    let used = content.iter().map(RSpan::width).sum::<usize>();
+                    spans.extend(content);
+                    if used < cell.width {
+                        spans.push(RSpan::raw(" ".repeat(cell.width - used)));
+                    }
+                }
+                RLine::from(spans)
+            }
             VisualLine::Text {
                 line,
                 bytes,
                 indent,
             } => {
-                let matches = active
-                    .search
-                    .iter()
-                    .flat_map(|s| s.visible_matches(*line, bytes));
-                let mut spans = clipped_spans(
-                    &active.doc.lines[*line],
-                    bytes.start,
-                    bytes.end,
-                    matches,
-                    app.theme.base,
-                );
+                let mut spans = render_text(*line, bytes);
                 match active.doc.lines[*line].kind {
                     layout::LineKind::HorizontalRule => {
                         spans.push(

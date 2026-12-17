@@ -339,7 +339,7 @@ fn build_table_emits_table_lines() {
     let rows: Vec<_> = doc
         .lines
         .iter()
-        .filter(|l| matches!(l.kind, LineKind::Table))
+        .filter(|l| matches!(l.kind, LineKind::Table { .. }))
         .collect();
     // Header + separator + body = 3 lines minimum.
     assert!(rows.len() >= 3);

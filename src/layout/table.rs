@@ -1,4 +1,6 @@
-use super::{Line, LineKind, Span, Style};
+use unicode_width::UnicodeWidthStr;
+
+use super::{Line, LineKind, Span, Style, TableCell};
 
 #[derive(Default)]
 pub(super) struct Table {
@@ -45,65 +47,59 @@ fn emit_table(lines: &mut Vec<Line>, rows: &[Vec<Vec<Span>>]) {
         }
     }
 
-    for (ri, row) in rows.iter().enumerate() {
-        let mut out_spans: Vec<Span> = Vec::new();
-        for (i, cell) in row.iter().enumerate() {
-            for s in cell {
-                out_spans.push(s.clone());
-            }
-            let w: usize = cell.iter().map(plain_width).sum();
-            let pad = widths[i].saturating_sub(w);
-            if pad > 0 {
-                out_spans.push(Span::Text {
-                    content: " ".repeat(pad),
-                    style: Style::default(),
-                });
-            }
-            if i < row.len() - 1 {
-                let dim_style = Style {
-                    dim: true,
-                    ..Style::default()
-                };
-                out_spans.push(Span::Text {
-                    content: "  \u{2502}  ".into(),
-                    style: dim_style,
-                });
-            }
-        }
-        lines.push(Line {
-            spans: out_spans,
-            kind: LineKind::Table,
-        });
-
-        // Separator after header row.
-        if ri == 0 {
-            let mut sep_spans: Vec<Span> = Vec::new();
-            let dim_style = Style {
-                dim: true,
-                ..Style::default()
-            };
-            for (i, &w) in widths.iter().enumerate() {
-                sep_spans.push(Span::Text {
-                    content: "\u{2500}".repeat(w),
-                    style: dim_style.clone(),
-                });
-                if i < widths.len() - 1 {
-                    sep_spans.push(Span::Text {
-                        content: "  \u{253c}  ".into(),
-                        style: dim_style.clone(),
-                    });
-                }
-            }
-            lines.push(Line {
-                spans: sep_spans,
-                kind: LineKind::Table,
-            });
+    for (index, row) in rows.iter().enumerate() {
+        lines.push(table_line(row, &widths, false));
+        if index == 0 {
+            lines.push(table_line(row, &widths, true));
         }
     }
 }
 
+fn table_line(row: &[Vec<Span>], widths: &[usize], divider: bool) -> Line {
+    let mut spans = Vec::new();
+    let mut cells = Vec::with_capacity(widths.len());
+    let mut offset = 0;
+    let separator = if divider { "  ┼  " } else { "  │  " };
+    for (i, &width) in widths.iter().enumerate() {
+        if i > 0 {
+            spans.push(super::html::dim_text(separator.to_owned()));
+            offset += separator.len();
+        }
+        let start = offset;
+        let cell = row.get(i).map_or(&[][..], Vec::as_slice);
+        if divider {
+            let rule = "─".repeat(width);
+            offset += rule.len();
+            spans.push(super::html::dim_text(rule));
+        } else {
+            for span in cell {
+                offset += span.content().len();
+                spans.push(span.clone());
+            }
+        }
+        cells.push(TableCell {
+            bytes: start..offset,
+            width,
+        });
+        if !divider {
+            let pad = width - cell.iter().map(plain_width).sum::<usize>();
+            if pad > 0 {
+                spans.push(Span::Text {
+                    content: " ".repeat(pad),
+                    style: Style::default(),
+                });
+                offset += pad;
+            }
+        }
+    }
+    Line {
+        spans,
+        kind: LineKind::Table { cells, divider },
+    }
+}
+
 fn plain_width(span: &Span) -> usize {
-    crate::style::display_width(span.content())
+    span.content().width()
 }
 
 #[cfg(test)]
@@ -151,7 +147,9 @@ mod tests {
 
         // header + separator + body = 3 lines
         assert_eq!(lines.len(), 3);
-        assert!(lines.iter().all(|l| matches!(l.kind, LineKind::Table)));
+        assert!(lines
+            .iter()
+            .all(|l| matches!(l.kind, LineKind::Table { .. })));
 
         // Separator line should contain only dim spans with box-drawing chars.
         let sep = &lines[1];
