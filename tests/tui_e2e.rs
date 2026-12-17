@@ -5,7 +5,11 @@ use std::io::{Read, Write};
 use std::sync::mpsc::{channel, Receiver};
 use std::time::{Duration, Instant};
 
+const GRAPHICS_QUERY: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c";
+const GRAPHICS_OK: &[u8] = b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c";
+
 struct Terminal {
+    graphics_reply: &'static [u8],
     master: Box<dyn MasterPty + Send>,
     input: Box<dyn Write + Send>,
     child: Box<dyn Child + Send + Sync>,
@@ -26,18 +30,24 @@ fn size(rows: u16, cols: u16, cell_height: u16) -> PtySize {
 
 impl Terminal {
     fn open(markdown: &str, size: PtySize) -> Self {
-        Self::open_in(markdown, size, "kitty")
+        Self::open_in(markdown, size, "unknown", GRAPHICS_OK)
     }
 
-    fn open_in(markdown: &str, size: PtySize, program: &str) -> Self {
+    fn open_in(
+        markdown: &str,
+        size: PtySize,
+        program: &str,
+        graphics_reply: &'static [u8],
+    ) -> Self {
         let directory = tempfile::tempdir().unwrap();
         std::fs::write(directory.path().join("doc.md"), markdown).unwrap();
         let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_termdown"));
         command.args(["--no-bell", "--theme", "dark", "doc.md"]);
         command.cwd(directory.path());
         command.env("XDG_CONFIG_HOME", directory.path());
-        command.env("TERM", "xterm-kitty");
+        command.env("TERM", "xterm-256color");
         command.env("TERM_PROGRAM", program);
+        command.env_remove("KITTY_WINDOW_ID");
         command.env_remove("TMUX");
         command.env_remove("STY");
 
@@ -56,6 +66,7 @@ impl Terminal {
             }
         });
         let mut term = Self {
+            graphics_reply,
             master: pair.master,
             child,
             input,
@@ -90,6 +101,7 @@ impl Terminal {
             let start = self.bytes.len();
             self.bytes.extend_from_slice(&next);
             for (request, reply) in [
+                (GRAPHICS_QUERY, self.graphics_reply),
                 (b"\x1b[6n".as_slice(), b"\x1b[1;1R".as_slice()),
                 // Ghostty, 57 x 21 cells in a padded 984 x 844 pixel window.
                 (b"\x1b[16t", b"\x1b[6;39;17t"),
@@ -259,6 +271,19 @@ fn link_selection_skips_folded_and_expanded_metadata() {
 }
 
 #[test]
+fn text_headings_when_the_graphics_probe_fails_even_with_a_known_terminal_name() {
+    for reply in [
+        b"\x1b[?62;22c".as_slice(),
+        b"\x1b_Gi=31;EINVAL:bad command\x1b\\\x1b[?62;22c",
+        b"\x1b_Gi=32;OK\x1b\\\x1b[?62;22c",
+        b"",
+    ] {
+        let term = Terminal::open_in("# Heading\n\nBody", size(12, 64, 16), "kitty", reply);
+        assert_eq!(term.row(0), "Heading");
+    }
+}
+
+#[test]
 fn search_can_jump_to_a_heading_rendered_as_an_image() {
     let body = "text\n\n".repeat(16) + "## Use `pnpm`\n\nFound body";
     let mut term = Terminal::open(&body, size(12, 64, 16));
@@ -289,6 +314,13 @@ fn linked_document_resolves_images_relative_to_its_own_directory() {
             && t.row(0) == "before"
             && t.row(6) == "after"
     });
+    assert_eq!(
+        term.bytes
+            .windows(GRAPHICS_QUERY.len())
+            .filter(|w| *w == GRAPHICS_QUERY)
+            .count(),
+        1
+    );
     term.send(b"jj");
     term.wait("first row of the image scrolled off screen", |t| {
         t.row(4) == "after"
@@ -418,7 +450,7 @@ fn padded_ghostty_window_uses_the_reported_cell_size() {
     let reference = placement(&mut Terminal::open(doc, screen));
     screen.pixel_width = 984;
     screen.pixel_height = 844;
-    let mut term = Terminal::open_in(doc, screen, "ghostty");
+    let mut term = Terminal::open_in(doc, screen, "ghostty", GRAPHICS_OK);
     assert_eq!(placement(&mut term), reference);
 
     // Resizing with the same font should leave input to the event loop.

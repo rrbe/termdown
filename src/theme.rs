@@ -37,7 +37,9 @@ impl From<Theme> for ResolvedTheme {
 /// Returns `Dark` if detection fails for any reason.
 #[cfg(unix)]
 pub fn detect() -> ResolvedTheme {
-    let response = crate::terminal::query_terminal(b"\x1b]11;?\x1b\\", b"\x07\\");
+    let response = crate::terminal::query_terminal(b"\x1b]11;?\x1b\\", |bytes| {
+        matches!(bytes.last(), Some(b'\x07' | b'\\'))
+    });
     parse_osc11_response(&response)
 }
 

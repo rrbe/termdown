@@ -4,28 +4,19 @@ use crate::render::{CellMetrics, CellPixels};
 use std::{fs, io::Read};
 
 pub fn supports_kitty_graphics() -> bool {
-    let term_program = std::env::var("TERM_PROGRAM")
-        .unwrap_or_default()
-        .to_lowercase();
-    let term = std::env::var("TERM").unwrap_or_default().to_lowercase();
-
-    // Multiplexer panes can inherit terminal markers from the outer session.
-    if term_program == "tmux"
-        || term.starts_with("tmux")
-        || term.starts_with("screen")
-        || std::env::var_os("TMUX").is_some()
-        || std::env::var_os("STY").is_some()
-    {
-        return false;
-    }
-
-    term_program == "ghostty"
-        || term_program == "kitty"
-        || term_program == "wezterm"
-        || term_program == "iterm.app"
-        || term.contains("kitty")
-        || term.contains("ghostty")
-        || std::env::var("KITTY_WINDOW_ID").is_ok()
+    // Probe once, before the TUI starts reading keys. Reloads, links and
+    // resizes all share the same terminal.
+    static SUPPORTED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+        // Query a single RGB pixel without storing or displaying it. The
+        // device attributes reply marks the end even if the APC was ignored.
+        const QUERY: &[u8] = b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c";
+        const OK: &[u8] = b"\x1b_Gi=31;OK\x1b\\";
+        let reply = query_terminal(QUERY, |bytes| {
+            bytes.ends_with(b"c") && bytes.windows(3).any(|w| w == b"\x1b[?")
+        });
+        reply.windows(OK.len()).any(|w| w == OK)
+    });
+    *SUPPORTED
 }
 
 // ─── UNIX Terminal State ────────────────────────────────────────────────────
@@ -39,7 +30,7 @@ pub fn is_iterm2() -> bool {
 /// Query the controlling terminal even with piped stdin. Stop at the reply
 /// terminator so a following keystroke stays available to the TUI.
 #[cfg(unix)]
-pub fn query_terminal(request: &[u8], terminators: &[u8]) -> Vec<u8> {
+pub fn query_terminal(request: &[u8], complete: impl Fn(&[u8]) -> bool) -> Vec<u8> {
     use std::io::Write;
     use std::os::fd::AsRawFd;
 
@@ -71,12 +62,50 @@ pub fn query_terminal(request: &[u8], terminators: &[u8]) -> Vec<u8> {
             && tty.read(&mut byte).ok() == Some(1)
         {
             response.push(byte[0]);
-            if terminators.contains(&byte[0]) {
+            if complete(&response) {
                 break;
             }
         }
     }
     unsafe { libc::tcsetattr(fd, libc::TCSANOW, &saved) };
+    response
+}
+
+#[cfg(windows)]
+fn query_terminal(request: &[u8], complete: impl Fn(&[u8]) -> bool) -> Vec<u8> {
+    use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+    use crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+    use std::io::{self, Write};
+    use std::time::{Duration, Instant};
+
+    let mut response = Vec::new();
+    if enable_raw_mode().is_err() {
+        return response;
+    }
+    let mut out = io::stdout().lock();
+    if out.write_all(request).and_then(|_| out.flush()).is_ok() {
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+            if !matches!(event::poll(remaining), Ok(true)) {
+                break;
+            }
+            let Ok(Event::Key(key)) = event::read() else {
+                break;
+            };
+            if key.kind == KeyEventKind::Release {
+                continue;
+            }
+            match key.code {
+                KeyCode::Esc => response.push(0x1b),
+                KeyCode::Char(c) if c.is_ascii() => response.push(c as u8),
+                _ => break,
+            }
+            if complete(&response) {
+                break;
+            }
+        }
+    }
+    let _ = disable_raw_mode();
     response
 }
 
@@ -164,7 +193,7 @@ fn ghostty_cell(
     }
     #[cfg(unix)]
     {
-        from_cell_report(&query_terminal(b"\x1b[16t", b"t"))
+        from_cell_report(&query_terminal(b"\x1b[16t", |bytes| bytes.ends_with(b"t")))
     }
     #[cfg(not(unix))]
     None
