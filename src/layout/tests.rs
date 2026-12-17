@@ -5,6 +5,7 @@ use crate::{render::CellPixels, theme::Theme};
 fn types_compile() {
     let _ = RenderedDoc {
         lines: vec![Line {
+            quote_depth: 0,
             spans: vec![Span::Text {
                 content: "hi".into(),
                 style: Style::default(),
@@ -18,12 +19,19 @@ fn types_compile() {
 }
 
 fn build_images(md: &str) -> RenderedDoc {
-    build(md, &Config::default(), Theme::Dark.into(), true, None)
+    build(
+        md,
+        &Config::default(),
+        Theme::Dark.into(),
+        Output::Tui,
+        true,
+        None,
+    )
 }
 
 fn build_plain(md: &str) -> RenderedDoc {
     let cfg = Config::default();
-    super::build(md, &cfg, Theme::Dark.into(), false, None)
+    super::build(md, &cfg, Theme::Dark.into(), Output::Tui, false, None)
 }
 
 #[test]
@@ -43,6 +51,7 @@ fn renders_each_mermaid_block_and_keeps_invalid_source() {
          ```mermaid\nthis is invalid\n```\n\nAfter the diagrams.\n",
         &Config::default(),
         Theme::Dark.into(),
+        Output::Tui,
         true,
         None,
     );
@@ -128,19 +137,51 @@ fn empty_link_label_keeps_its_target() {
 
 #[test]
 fn build_inline_code_has_styled_bg() {
-    let doc = build_plain("run `ls` now\n");
-    let line = doc
-        .lines
+    let doc = build_plain("Open\n`package.json` and press <kbd>Enter</kbd>.");
+    let line = &doc.lines[0];
+    assert_eq!(line.text(), "Open package.json and press Enter.");
+    let code: Vec<_> = line
+        .spans
         .iter()
-        .find(|l| matches!(l.kind, LineKind::Body))
-        .unwrap();
-    let code = line.spans.iter().find_map(|s| match s {
-        // Layout pads inline code with a space on each side so the
-        // colored background isn't flush against neighboring text.
-        Span::Text { content, style } if content.trim() == "ls" && style.bg.is_some() => Some(()),
-        _ => None,
-    });
-    assert!(code.is_some());
+        .filter_map(|span| match span {
+            Span::Text { content, style } if style.bg.is_some() && style.fg.is_some() => {
+                Some(content.as_str())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(code, ["package.json", "Enter"]);
+}
+
+#[test]
+fn soft_breaks_join_across_styles_while_explicit_breaks_start_rows() {
+    let doc = build_plain("中\n**文**\n段落  \none\ntwo\\\nthree<br>four<br/>five\n\nSee\n[**the**\n*guide*](guide.md)");
+    let text: Vec<_> = doc.lines.iter().map(Line::text).collect();
+    assert_eq!(
+        text,
+        [
+            "中文段落",
+            "one two",
+            "three",
+            "four",
+            "five",
+            "",
+            "See the guide"
+        ]
+    );
+    let spans = &doc.lines.last().unwrap().spans;
+    assert!(spans[spans.len() - 2].same_link(spans.last().unwrap()));
+}
+
+#[test]
+fn wide_terminals_limit_prose_and_measure_list_gaps_at_the_reading_width() {
+    let text = "字".repeat(50);
+    let doc = build_plain(&format!("{text}\n\n- {text}\n- next\n\n~~~\n{text}\n~~~"));
+    let lines: Vec<_> = doc.display_lines(None, 160).map(|(_, line)| line).collect();
+    assert_eq!(lines[0].content_width(160), 100);
+    assert_eq!(lines[2].content_width(160), 100);
+    assert!(matches!(lines[3].kind, LineKind::ListGap { .. }));
+    assert_eq!(lines.last().unwrap().content_width(160), 160);
 }
 
 #[test]
@@ -266,7 +307,7 @@ fn heading_inlines_and_list_punctuation_stay_with_their_blocks() {
     assert_eq!(doc.lines[2].text(), "Next line");
     assert_eq!(doc.lines[4].text(), "• Read this.");
     assert_eq!(
-        doc.display_lines(None, 80).nth(5).unwrap().1.text(),
+        doc.display_lines(None, 80).nth(4).unwrap().1.text(),
         "• Next"
     );
 }
@@ -274,10 +315,7 @@ fn heading_inlines_and_list_punctuation_stay_with_their_blocks() {
 #[test]
 fn build_blockquote_carries_depth() {
     let doc = build_plain("> quoted\n");
-    assert!(doc
-        .lines
-        .iter()
-        .any(|l| matches!(l.kind, LineKind::BlockQuote { depth: 1 })));
+    assert!(doc.lines.iter().any(|l| l.quote_depth == 1));
 }
 
 #[test]
@@ -331,12 +369,11 @@ fn nested_lists_choose_spacing_independently() {
         [
             "1. A",
             "  • first",
-            "",
             "  • second",
+            "  • third more",
             "",
-            "  • third",
-            "    more",
             "2. B",
+            "",
             "3. C"
         ]
     );
@@ -411,6 +448,7 @@ fn image_placeholders_keep_surrounding_text_inline() {
             &format!("before ![**alt**]({url}) after"),
             &Config::default(),
             Theme::Dark.into(),
+            Output::Tui,
             true,
             None,
         );
@@ -440,6 +478,7 @@ fn local_image_formats_produce_searchable_png_previews() {
             markdown,
             &Config::default(),
             Theme::Dark.into(),
+            Output::Tui,
             true,
             Some(&source),
         );
@@ -466,6 +505,7 @@ fn repeated_images_share_png_bytes_until_reload() {
             "![First](photo.png)\n\n<div><img src='photo.png' alt='Second'></div>",
             &Config::default(),
             Theme::Dark.into(),
+            Output::Tui,
             true,
             Some(&source),
         )

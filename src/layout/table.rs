@@ -2,14 +2,19 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{Line, LineKind, Span, Style, TableCell};
 
+type Row = Vec<Vec<Span>>;
+
 #[derive(Default)]
 pub(super) struct Table {
-    rows: Vec<Vec<Vec<Span>>>,
-    row: Vec<Vec<Span>>,
+    // An explicit break in a cell continues in the same column on the next row.
+    rows: Vec<Vec<Row>>,
+    current: Vec<Row>,
+    column: usize,
+    part: usize,
 }
 
 impl Table {
-    pub fn push_cell(&mut self, mut spans: Vec<Span>) {
+    pub fn push_cell(&mut self, mut spans: Vec<Span>, end: bool) {
         if self.rows.is_empty() {
             for span in &mut spans {
                 if let Span::Text { style, .. } = span {
@@ -17,11 +22,23 @@ impl Table {
                 }
             }
         }
-        self.row.push(spans);
+        if self.part == self.current.len() {
+            self.current.push(Row::new());
+        }
+        let row = &mut self.current[self.part];
+        row.resize_with(self.column, Vec::new);
+        row.push(spans);
+        if end {
+            self.column += 1;
+            self.part = 0;
+        } else {
+            self.part += 1;
+        }
     }
 
     pub fn finish_row(&mut self) {
-        self.rows.push(std::mem::take(&mut self.row));
+        self.rows.push(std::mem::take(&mut self.current));
+        self.column = 0;
     }
 
     pub fn finish(self, lines: &mut Vec<Line>) {
@@ -32,13 +49,13 @@ impl Table {
 /// Render accumulated table rows into `LineKind::Table` lines with padding
 /// and separators. Cells start at column 0; the renderer emits the spans
 /// verbatim.
-fn emit_table(lines: &mut Vec<Line>, rows: &[Vec<Vec<Span>>]) {
+fn emit_table(lines: &mut Vec<Line>, rows: &[Vec<Row>]) {
     if rows.is_empty() {
         return;
     }
-    let cols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+    let cols = rows.iter().flatten().map(Row::len).max().unwrap_or(0);
     let mut widths = vec![0usize; cols];
-    for row in rows {
+    for row in rows.iter().flatten() {
         for (i, cell) in row.iter().enumerate() {
             let w: usize = cell.iter().map(plain_width).sum();
             if let Some(slot) = widths.get_mut(i) {
@@ -47,10 +64,27 @@ fn emit_table(lines: &mut Vec<Line>, rows: &[Vec<Vec<Span>>]) {
         }
     }
 
-    for (index, row) in rows.iter().enumerate() {
-        lines.push(table_line(row, &widths, false));
+    let compact_width = widths.iter().sum::<usize>() + 3 * cols.saturating_sub(1);
+    let multiline = rows.iter().any(|parts| parts.len() > 1);
+    for (index, parts) in rows.iter().enumerate() {
+        if index > 1 {
+            lines.push(Line {
+                quote_depth: 0,
+                spans: Vec::new(),
+                kind: if multiline {
+                    LineKind::Blank
+                } else {
+                    LineKind::TableGap {
+                        width: compact_width,
+                    }
+                },
+            });
+        }
+        for row in parts {
+            lines.push(table_line(row, &widths, false));
+        }
         if index == 0 {
-            lines.push(table_line(row, &widths, true));
+            lines.push(table_line(&[], &widths, true));
         }
     }
 }
@@ -93,6 +127,7 @@ fn table_line(row: &[Vec<Span>], widths: &[usize], divider: bool) -> Line {
         }
     }
     Line {
+        quote_depth: 0,
         spans,
         kind: LineKind::Table { cells, divider },
     }
@@ -102,13 +137,62 @@ fn plain_width(span: &Span) -> usize {
     span.content().width()
 }
 
+impl Line {
+    /// Leave short columns at their natural widths and share the remaining
+    /// space among longer ones. Fall back to plain text on very narrow screens.
+    pub fn wrap_table(&self, text: &str, width: usize) -> Option<Vec<Vec<TableCell>>> {
+        let LineKind::Table { cells, divider } = &self.kind else {
+            return None;
+        };
+        let mut available = width.saturating_sub(3 * cells.len().saturating_sub(1));
+        if text.width() <= width || available < cells.iter().map(|cell| cell.width.min(2)).sum() {
+            return None;
+        }
+        let mut order: Vec<_> = (0..cells.len()).collect();
+        order.sort_by_key(|&i| cells[i].width);
+        let mut columns = cells.to_vec();
+        for (n, i) in order.into_iter().enumerate() {
+            let column = &mut columns[i];
+            column.width = column.width.min(available / (cells.len() - n));
+            available -= column.width;
+        }
+
+        // Split each column independently, retaining offsets into the original row.
+        let blank: Vec<_> = columns
+            .iter()
+            .map(|cell| TableCell {
+                width: cell.width,
+                bytes: cell.bytes.end..cell.bytes.end,
+            })
+            .collect();
+        let mut rows = vec![blank.clone()];
+        for (index, column) in columns.iter().enumerate() {
+            let start = column.bytes.start;
+            if *divider {
+                rows[0][index].bytes = start..start + column.width * '─'.len_utf8();
+                continue;
+            }
+            let mut row = 0;
+            self.wrap_text(
+                &text[column.bytes.clone()],
+                column.width,
+                true,
+                |_, bytes| {
+                    if row == rows.len() {
+                        rows.push(blank.clone());
+                    }
+                    rows[row][index].bytes = start + bytes.start..start + bytes.end;
+                    row += 1;
+                },
+            );
+        }
+        Some(rows)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    // Adapted from markdown::render_table_aligns_columns_using_visual_width.
-    // `emit_table` now takes `Vec<Vec<Vec<Span>>>` (rows of cells of spans)
-    // and appends `LineKind::Table` lines.  We verify the column count and
-    // that the separator row is inserted after the header.
     #[test]
     fn emit_table_aligns_columns_using_visual_width() {
         use crate::style::display_width;
@@ -143,7 +227,14 @@ mod tests {
         ];
 
         let mut lines: Vec<Line> = Vec::new();
-        emit_table(&mut lines, &rows);
+        let mut table = Table::default();
+        for row in rows {
+            for cell in row {
+                table.push_cell(cell, true);
+            }
+            table.finish_row();
+        }
+        table.finish(&mut lines);
 
         // header + separator + body = 3 lines
         assert_eq!(lines.len(), 3);

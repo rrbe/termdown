@@ -2,15 +2,17 @@ use std::sync::LazyLock;
 use two_face::re_exports::syntect::{easy::HighlightLines, parsing::SyntaxSet};
 use two_face::theme::{EmbeddedLazyThemeSet, EmbeddedThemeName};
 
-use super::{Color, Line, LineKind, RenderedDoc, Span, Style};
+use super::{Color, Line, LineKind, Output, RenderedDoc, Span, Style};
 use crate::render::DocumentImage;
 use crate::theme::Theme;
+use unicode_width::UnicodeWidthStr;
 
 pub(super) fn push_block(
     doc: &mut RenderedDoc,
     source: &str,
     lang: Option<String>,
     theme: Theme,
+    output: Output,
     render_images: bool,
 ) {
     let language = lang.as_deref().and_then(|s| s.split_whitespace().next());
@@ -30,6 +32,20 @@ pub(super) fn push_block(
     }
     let mut highlighter = language.and_then(|token| code_highlighter(token, theme));
     for line in source.lines() {
+        // Tab stops are relative to the code, independent of margins and quote bars.
+        let mut expanded = String::new();
+        let line = if !matches!(output, Output::Pipe) && line.contains('\t') {
+            let mut rest = line;
+            while let Some((part, after_tab)) = rest.split_once('\t') {
+                expanded.push_str(part);
+                expanded.extend(std::iter::repeat_n(' ', 8 - part.width() % 8));
+                rest = after_tab;
+            }
+            expanded.push_str(rest);
+            &expanded
+        } else {
+            line
+        };
         let tokens = highlighter
             .as_mut()
             .and_then(|h| h.highlight_line(line, &CODE_SYNTAXES).ok());
@@ -49,10 +65,17 @@ pub(super) fn push_block(
                 .collect(),
             None => vec![Span::Text {
                 content: line.to_owned(),
-                style: Style::default(),
+                style: Style {
+                    fg: Some(match theme {
+                        Theme::Dark => Color::Rgb(227, 234, 242),
+                        Theme::Light => Color::Rgb(17, 27, 39),
+                    }),
+                    ..Style::default()
+                },
             }],
         };
         doc.lines.push(Line {
+            quote_depth: 0,
             spans,
             kind: LineKind::CodeBlock { lang: lang.clone() },
         });

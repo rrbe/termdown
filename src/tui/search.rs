@@ -180,6 +180,7 @@ mod tests {
             lines: lines
                 .iter()
                 .map(|t| Line {
+                    quote_depth: 0,
                     spans: vec![Span::Text {
                         content: (*t).into(),
                         style: Style::default(),
@@ -258,6 +259,7 @@ mod tests {
             "```mermaid\nflowchart LR\nA[Ready & set] --> B[Done]\n```",
             &crate::config::Config::default(),
             crate::theme::Theme::Dark.into(),
+            crate::layout::Output::Tui,
             true,
             None,
         );

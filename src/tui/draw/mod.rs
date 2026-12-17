@@ -132,6 +132,13 @@ fn truncate_to_cols(s: &str, max_cols: usize) -> String {
     acc
 }
 
+fn terminal_color(color: layout::Color) -> ratatui::style::Color {
+    match color {
+        layout::Color::Indexed(index) => ratatui::style::Color::Indexed(index),
+        layout::Color::Rgb(r, g, b) => ratatui::style::Color::Rgb(r, g, b),
+    }
+}
+
 fn clipped_spans(
     line: &layout::Line,
     byte_start: usize,
@@ -152,20 +159,17 @@ fn clipped_spans(
         .fg(RColor::White);
 
     for span in &line.spans {
-        let (content, base_style) = match span {
-            layout::Span::Text { content, style } => {
-                let color = match style.fg {
-                    Some(layout::Color::Rgb(r, g, b)) => {
-                        Some(RStyle::default().fg(RColor::Rgb(r, g, b)))
-                    }
-                    _ => None,
-                };
-                (content.as_str(), color)
-            }
-            layout::Span::Link { content, url, .. } => {
-                (content.as_str(), Some(link_style_for(url, theme)))
-            }
+        let (style, mut base_style) = match span {
+            layout::Span::Text { style, .. } => (style, RStyle::default()),
+            layout::Span::Link { style, url, .. } => (style, link_style_for(url, theme)),
         };
+        if let Some(fg) = style.fg {
+            base_style = base_style.fg(terminal_color(fg));
+        }
+        if let Some(bg) = style.bg {
+            base_style = base_style.bg(terminal_color(bg));
+        }
+        let content = span.content();
         let span_start = cursor;
         let span_end = cursor + content.len();
         cursor = span_end;
@@ -217,19 +221,15 @@ fn clipped_spans(
                 Some(st) => {
                     // Search highlight wins on fg/bg, but keep the link
                     // underline so it stays identifiable under the highlight.
-                    let st = if matches!(span, layout::Span::Link { .. }) {
+                    if matches!(span, layout::Span::Link { .. }) {
                         st.add_modifier(Modifier::UNDERLINED)
                     } else {
                         st
-                    };
-                    Some(st)
+                    }
                 }
                 None => base_style,
             };
-            match resolved {
-                Some(st) => out.push(RSpan::styled(slice.to_string(), st)),
-                None => out.push(RSpan::raw(slice.to_string())),
-            }
+            out.push(RSpan::styled(slice.to_string(), resolved));
             pos = region_end;
         }
     }
@@ -282,7 +282,7 @@ pub(super) fn draw(
     };
     let mut rendered = Vec::with_capacity(active.viewport.visible().len());
     for visual in active.viewport.visible() {
-        let row = match visual {
+        let mut row = match visual {
             VisualLine::Metadata(role) => render_metadata_row(
                 active
                     .doc
@@ -318,22 +318,37 @@ pub(super) fn draw(
                 indent,
             } => {
                 let mut spans = render_text(*line, bytes);
-                match active.doc.lines[*line].kind {
-                    layout::LineKind::HorizontalRule => {
-                        spans.push(
-                            RSpan::raw(crate::style::horizontal_rule(body_area.width.into())).dim(),
-                        );
-                    }
-                    layout::LineKind::BlockQuote { .. } => {
-                        let bars: String = "│  ".chars().cycle().take(*indent).collect();
-                        spans.insert(0, RSpan::raw(bars).dim());
-                    }
-                    _ if *indent > 0 => spans.insert(0, RSpan::raw(" ".repeat(*indent))),
-                    _ => {}
+                let logical = &active.doc.lines[*line];
+                let width = logical.content_width(usize::from(body_area.width));
+                if *indent > 0 {
+                    spans.insert(0, RSpan::raw(" ".repeat(*indent)));
                 }
-                RLine::from(spans)
+                let row = RLine::from(spans);
+                match logical.kind {
+                    layout::LineKind::HorizontalRule => {
+                        RLine::from(crate::style::horizontal_rule(width)).dim()
+                    }
+                    layout::LineKind::Heading { .. } => row.bold(),
+                    layout::LineKind::CodeBlock { .. } => {
+                        let [r, g, b] = app.theme.base.code_background();
+                        let padding = width.saturating_sub(row.width());
+                        (row + RSpan::raw(" ".repeat(padding)))
+                            .bg(ratatui::style::Color::Rgb(r, g, b))
+                    }
+                    _ => row,
+                }
             }
         };
+        if let Some(line) = visual
+            .logical()
+            .map(|i| &active.doc.lines[i])
+            .filter(|line| line.quote_depth > 0)
+        {
+            use ratatui::style::Color;
+            let bars = line.quote_bars(usize::from(body_area.width));
+            row = row.fg(Color::Indexed(app.theme.base.quote_foreground()));
+            row.spans.insert(0, RSpan::raw(bars).dim().bg(Color::Reset));
+        }
         rendered.push(row);
     }
 
@@ -425,7 +440,9 @@ fn desired_image_placements(
         out.insert(
             active.image_id(image),
             kitty::Placement {
-                col: col_offset,
+                col: col_offset
+                    + active.doc.lines[line].quote_indent(usize::from(active.viewport.width))
+                        as u16,
                 row: vr,
                 offset_y: if image_row == 0 { fit.offset_y } else { 0 },
                 scale,
@@ -447,6 +464,7 @@ mod placement_tests {
 
     fn heading_doc() -> RenderedDoc {
         let line = |image: usize, level: u8| Line {
+            quote_depth: 0,
             spans: vec![],
             kind: LineKind::Heading {
                 level,
@@ -518,7 +536,14 @@ mod placement_tests {
     #[test]
     fn paragraph_starts_half_a_cell_below_the_image_across_resize() {
         let config = Config::default();
-        let mut doc = layout::build("## Start\n\nBody", &config, Theme::Dark.into(), true, None);
+        let mut doc = layout::build(
+            "## Start\n\nBody",
+            &config,
+            Theme::Dark.into(),
+            crate::layout::Output::Tui,
+            true,
+            None,
+        );
         // Pin the image height independently of the platform fonts.
         doc.images[0].px_height = 79;
         let mut app =
@@ -550,6 +575,7 @@ mod placement_tests {
             "Intro\n\n### Section\n\nBody",
             &config,
             Theme::Dark.into(),
+            crate::layout::Output::Tui,
             true,
             None,
         );
@@ -577,6 +603,7 @@ mod placement_tests {
     fn diagram_doc() -> RenderedDoc {
         RenderedDoc {
             lines: vec![Line {
+                quote_depth: 0,
                 spans: vec![],
                 kind: LineKind::BodyImage {
                     image: 0,
@@ -597,6 +624,7 @@ mod placement_tests {
     fn cropped_diagram_uses_the_available_row_when_cell_pixels_are_unknown() {
         let mut doc = diagram_doc();
         let blank = Line {
+            quote_depth: 0,
             spans: vec![],
             kind: LineKind::Blank,
         };
@@ -671,6 +699,7 @@ mod placement_tests {
         let mut doc = diagram_doc();
         let diagram = doc.lines.pop().unwrap();
         let body = Line {
+            quote_depth: 0,
             spans: vec![],
             kind: LineKind::Blank,
         };
@@ -705,15 +734,16 @@ mod placement_tests {
 }
 
 #[test]
-fn code_block_uses_foreground_colors_on_the_terminal_background() {
+fn code_block_has_a_continuous_background_and_preserves_indentation() {
     use ratatui::{backend::TestBackend, style::Color, Terminal};
 
     for theme in [Theme::Dark, Theme::Light] {
         let config = Config::default();
         let doc = layout::build(
-            "```rust\nlet n = 42;\n```",
+            "```rust\nlet n = 42;\n\n    43\n```",
             &config,
             theme.into(),
+            crate::layout::Output::Tui,
             false,
             None,
         );
@@ -730,6 +760,10 @@ fn code_block_uses_foreground_colors_on_the_terminal_background() {
         assert_eq!(row.trim_end(), "let n = 42;");
         assert!(matches!(buffer[(0, 0)].fg, Color::Rgb(..)));
         assert_ne!(buffer[(0, 0)].fg, buffer[(8, 0)].fg);
-        assert!((0..20).all(|x| buffer[(x, 0)].bg == Color::Reset));
+        assert_eq!(buffer[(4, 2)].symbol(), "4");
+        let [r, g, b] = theme.code_background();
+        for y in 0..3 {
+            assert!((0..20).all(|x| buffer[(x, y)].bg == Color::Rgb(r, g, b)));
+        }
     }
 }

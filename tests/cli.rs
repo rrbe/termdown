@@ -179,10 +179,10 @@ fn licenses_include_embedded_syntax_and_theme_notices() {
 }
 
 #[test]
-fn cat_renders_code_with_theme_foreground_colors() {
-    for (theme, comment) in [
-        ("light", "\x1b[38;2;60;82;109m"),
-        ("dark", "\x1b[38;2;141;161;185m"),
+fn cat_renders_code_with_theme_syntax_and_background_colors() {
+    for (theme, comment, background) in [
+        ("light", "\x1b[38;2;60;82;109m", "\x1b[48;2;240;244;248m"),
+        ("dark", "\x1b[38;2;141;161;185m", "\x1b[48;2;36;43;55m"),
     ] {
         let output = run_termdown(
             &["--cat", "--theme", theme],
@@ -194,7 +194,7 @@ fn cat_renders_code_with_theme_foreground_colors() {
         let stdout = stdout_text(&output);
         assert_eq!(strip_ansi(&stdout), "  // comment\n\n      42\n");
         assert!(stdout.contains(&format!("{comment} comment")));
-        assert!(!stdout.contains("\x1b[48;"));
+        assert_eq!(stdout.matches(background).count(), 2);
     }
 }
 

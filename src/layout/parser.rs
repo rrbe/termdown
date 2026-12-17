@@ -6,12 +6,17 @@ use unicode_width::UnicodeWidthStr;
 use super::html::{self, HtmlFragment};
 use super::inline::{self, ImageSource, Inline};
 use super::table::Table;
-use super::{code, HeadingEntry, Line, LineKind, RenderedDoc};
+use super::{code, HeadingEntry, Line, LineKind, Output, RenderedDoc};
 use crate::frontmatter;
 use crate::render::LocalImages;
 use crate::theme::Theme;
 
-pub(super) fn parse(md: &str, theme: Theme, image_dir: Option<&Path>) -> RenderedDoc {
+pub(super) fn parse(
+    md: &str,
+    theme: Theme,
+    output: Output,
+    image_dir: Option<&Path>,
+) -> RenderedDoc {
     let mut opts = Options::empty();
     opts.insert(Options::ENABLE_STRIKETHROUGH);
     opts.insert(Options::ENABLE_TABLES);
@@ -23,7 +28,10 @@ pub(super) fn parse(md: &str, theme: Theme, image_dir: Option<&Path>) -> Rendere
     opts.insert(Options::ENABLE_PLUSES_DELIMITED_METADATA_BLOCKS);
     let mut parser = Parser::new_ext(md, opts);
 
-    let mut blocks = Blocks::default();
+    let mut blocks = Blocks {
+        inline: Inline::new(theme, output),
+        ..Blocks::default()
+    };
     let mut images = image_dir.map(LocalImages::new);
     let mut table = None;
     while let Some(event) = parser.next() {
@@ -70,17 +78,26 @@ pub(super) fn parse(md: &str, theme: Theme, image_dir: Option<&Path>) -> Rendere
                 blocks.doc.metadata = Some(frontmatter::parse(&raw, kind.into()));
             }
             Event::Start(Tag::BlockQuote(..)) => {
-                if blocks.quote_depth == 0 {
+                if blocks.quotes.is_empty() {
                     blocks.gap(LineKind::Blank);
                 }
-                blocks.quote_depth += 1;
+                blocks.quotes.push(blocks.doc.lines.len());
             }
-            Event::End(TagEnd::BlockQuote(..)) => blocks.quote_depth -= 1,
+            Event::End(TagEnd::BlockQuote(..)) => {
+                // A quote can enclose any block, including separators and code.
+                let depth = blocks.quotes.len();
+                let start = blocks.quotes.pop().unwrap();
+                for line in &mut blocks.doc.lines[start..] {
+                    line.quote_depth = line.quote_depth.max(depth);
+                }
+            }
             Event::Start(Tag::List(start)) => {
                 if blocks.lists.is_empty() {
                     blocks.gap(LineKind::Blank);
                 } else {
                     blocks.flush();
+                    // The child list makes its parent a multi-row item.
+                    blocks.lists.last_mut().unwrap().multiline = true;
                 }
                 blocks.lists.push(ListState {
                     next: start,
@@ -122,7 +139,14 @@ pub(super) fn parse(md: &str, theme: Theme, image_dir: Option<&Path>) -> Rendere
                         _ => {}
                     }
                 }
-                code::push_block(&mut blocks.doc, &source, lang, theme, image_dir.is_some());
+                code::push_block(
+                    &mut blocks.doc,
+                    &source,
+                    lang,
+                    theme,
+                    output,
+                    image_dir.is_some(),
+                );
             }
             Event::Rule => {
                 blocks.gap(LineKind::Blank);
@@ -139,7 +163,10 @@ pub(super) fn parse(md: &str, theme: Theme, image_dir: Option<&Path>) -> Rendere
                 table.as_mut().unwrap().finish_row();
             }
             Event::End(TagEnd::TableCell) => {
-                table.as_mut().unwrap().push_cell(blocks.inline.take());
+                table
+                    .as_mut()
+                    .unwrap()
+                    .push_cell(blocks.inline.take(), true);
             }
             Event::Start(Tag::HtmlBlock) => {
                 blocks.gap(LineKind::Blank);
@@ -147,20 +174,25 @@ pub(super) fn parse(md: &str, theme: Theme, image_dir: Option<&Path>) -> Rendere
             }
             Event::Html(text) => html::push_text(&mut blocks.doc.lines, &text),
             Event::InlineHtml(tag) => match html::parse_html_fragment(&tag) {
+                HtmlFragment::Open { name } | HtmlFragment::SelfClose { name }
+                    if name.eq_ignore_ascii_case("br") =>
+                {
+                    if let Some(table) = &mut table {
+                        table.push_cell(blocks.inline.take(), false);
+                    } else {
+                        blocks.hard_break();
+                    }
+                }
                 HtmlFragment::Open { name } => blocks.inline.tag(name, true),
                 HtmlFragment::Close { name } => blocks.inline.tag(name, false),
-                HtmlFragment::SelfClose { name } if name.eq_ignore_ascii_case("br") => {
-                    blocks.flush();
-                }
                 HtmlFragment::SelfClose { name } if name.eq_ignore_ascii_case("hr") => {
                     blocks.flush();
                     blocks.empty_line(LineKind::HorizontalRule);
                 }
                 _ => {}
             },
-            Event::SoftBreak | Event::HardBreak => {
-                blocks.flush();
-            }
+            Event::SoftBreak => blocks.inline.soft_break(),
+            Event::HardBreak => blocks.hard_break(),
             Event::Text(t) => blocks.inline.push(&t),
             Event::Start(Tag::Strong) => blocks.inline.format(|style| style.bold = true),
             Event::End(TagEnd::Strong) => blocks.inline.format(|style| style.bold = false),
@@ -198,24 +230,30 @@ struct ListState {
 struct Blocks {
     doc: RenderedDoc,
     inline: Inline,
-    quote_depth: u8,
+    quotes: Vec<usize>,
     lists: Vec<ListState>,
     paragraph_end: Option<usize>,
 }
 
 impl Blocks {
     fn in_body(&self) -> bool {
-        self.quote_depth == 0 && self.lists.is_empty()
+        self.quotes.is_empty() && self.lists.is_empty()
     }
 
     fn start_paragraph(&mut self) {
-        // Tight lists omit paragraph events. Loose lists and separate
-        // paragraphs at the same quote depth keep their blank line.
-        let quote = LineKind::BlockQuote {
-            depth: self.quote_depth,
-        };
-        if self.quote_depth == 0 || self.doc.lines.last().is_some_and(|line| line.kind == quote) {
-            self.gap(LineKind::Blank);
+        // A loose child list still starts directly under its parent.
+        if self.lists.len() > 1
+            && !self.inline.prefix.is_empty()
+            && self.lists.last().unwrap().widest == 0
+        {
+            return;
+        }
+        self.gap(LineKind::Blank);
+    }
+
+    fn hard_break(&mut self) {
+        if !self.flush() {
+            self.empty_line(LineKind::Blank);
         }
     }
 
@@ -226,7 +264,7 @@ impl Blocks {
     }
 
     fn start_item(&mut self) {
-        if self.quote_depth == 0
+        if self.quotes.is_empty()
             && self.doc.lines.last().is_some_and(|line| {
                 !matches!(line.kind, LineKind::ListItem { .. } | LineKind::Blank)
             })
@@ -246,6 +284,7 @@ impl Blocks {
 
     fn empty_line(&mut self, kind: LineKind) {
         self.doc.lines.push(Line {
+            quote_depth: 0,
             kind,
             spans: Vec::new(),
         });
@@ -257,11 +296,12 @@ impl Blocks {
         if self.inline.has_content() {
             self.flush();
         }
-        if self
-            .doc
-            .lines
-            .last()
-            .is_some_and(|line| !matches!(line.kind, LineKind::Blank))
+        if self.quotes.last() != Some(&self.doc.lines.len())
+            && self
+                .doc
+                .lines
+                .last()
+                .is_some_and(|line| !matches!(line.kind, LineKind::Blank))
         {
             self.empty_line(kind);
         }
@@ -280,6 +320,7 @@ impl Blocks {
             line_index: self.doc.lines.len(),
         });
         self.doc.lines.push(Line {
+            quote_depth: 0,
             kind: LineKind::Heading { level, image: None },
             spans: vec![super::Span::Text {
                 content: text,
@@ -306,11 +347,7 @@ impl Blocks {
         if spans.is_empty() {
             return false;
         }
-        let kind = if self.quote_depth > 0 {
-            LineKind::BlockQuote {
-                depth: self.quote_depth,
-            }
-        } else if let Some(list) = self.lists.last_mut() {
+        let kind = if let Some(list) = self.lists.last_mut() {
             // Only measure this level. The preceding row may be the end
             // of a child list, but the gap belongs to the parent.
             let gap = new_item
@@ -331,17 +368,21 @@ impl Blocks {
             }
         } else {
             if let [.., Line {
-                kind: LineKind::Heading { level: 1..=3, .. },
+                kind: LineKind::Heading { .. },
                 ..
             }, gap] = self.doc.lines.as_mut_slice()
             {
-                if matches!(gap.kind, LineKind::Blank) {
+                if self.quotes.is_empty() && matches!(gap.kind, LineKind::Blank) {
                     gap.kind = LineKind::HeadingGap;
                 }
             }
             LineKind::Body
         };
-        self.doc.lines.push(Line { spans, kind });
+        self.doc.lines.push(Line {
+            spans,
+            kind,
+            quote_depth: 0,
+        });
         true
     }
 }

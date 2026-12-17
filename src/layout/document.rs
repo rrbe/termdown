@@ -4,6 +4,8 @@ use std::{borrow::Cow, ops::Range, sync::Arc};
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
+const PROSE_WIDTH: usize = 100;
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct RenderedDoc {
     pub lines: Vec<Line>,
@@ -33,6 +35,7 @@ impl RenderedDoc {
     ) {
         let image = self.add_image(image);
         self.lines.push(Line {
+            quote_depth: 0,
             kind: LineKind::BodyImage { image, labels },
             spans,
         });
@@ -48,12 +51,21 @@ impl RenderedDoc {
             .iter()
             .enumerate()
             .filter(move |&(index, line)| match (pixels, &line.kind) {
-                (Some(_), LineKind::HeadingGap) => !matches!(
-                    self.lines[index - 1].kind,
-                    LineKind::Heading { image: Some(_), .. }
-                ),
+                // Text headings sit directly above their content. Image headings
+                // supply their own paragraph spacing when cell metrics are known.
+                (_, LineKind::HeadingGap | LineKind::Blank) if index > 0 => {
+                    match self.lines[index - 1].kind {
+                        LineKind::Heading { image: None, .. } => matches!(
+                            self.lines.get(index + 1).map(|l| &l.kind),
+                            Some(LineKind::Heading { .. })
+                        ),
+                        _ => pixels.is_none() || !matches!(line.kind, LineKind::HeadingGap),
+                    }
+                }
                 (Some(cell), LineKind::BeforeH3) => !self.h3_supplies_gap(index + 1, cell, cols),
-                (_, LineKind::ListGap { widest }) => *widest > usize::from(cols),
+                (_, LineKind::ListGap { widest } | LineKind::TableGap { width: widest }) => {
+                    *widest > line.content_width(usize::from(cols))
+                }
                 _ => true,
             })
     }
@@ -81,11 +93,37 @@ impl RenderedDoc {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Line {
+    pub quote_depth: usize,
     pub spans: Vec<Span>,
     pub kind: LineKind,
 }
 
 impl Line {
+    fn reading_width(&self, cols: usize) -> usize {
+        match self.kind {
+            LineKind::Body | LineKind::ListItem { .. } | LineKind::ListGap { .. } => {
+                cols.min(PROSE_WIDTH)
+            }
+            _ => cols,
+        }
+    }
+
+    pub fn quote_indent(&self, cols: usize) -> usize {
+        (self.quote_depth * 3).min(self.reading_width(cols).saturating_sub(2))
+    }
+
+    pub fn quote_bars(&self, cols: usize) -> String {
+        "│  "
+            .chars()
+            .cycle()
+            .take(self.quote_indent(cols))
+            .collect()
+    }
+
+    pub fn content_width(&self, cols: usize) -> usize {
+        self.reading_width(cols) - self.quote_indent(cols)
+    }
+
     /// Byte offsets in search results and wrapped text refer to this string.
     pub fn text(&self) -> Cow<'_, str> {
         if let LineKind::BodyImage { labels, .. } = &self.kind {
@@ -96,6 +134,22 @@ impl Line {
             [span] => Cow::Borrowed(span.content()),
             spans => Cow::Owned(spans.iter().map(Span::content).collect()),
         }
+    }
+
+    /// Split literal rows without consuming any of the source indentation.
+    pub fn wrap_verbatim(text: &str, width: usize, mut emit: impl FnMut(Range<usize>)) {
+        let mut start = 0;
+        let mut used = 0;
+        for (i, glyph) in text.grapheme_indices(true) {
+            let cells = glyph.width();
+            if used + cells > width && i > start {
+                emit(start..i);
+                start = i;
+                used = 0;
+            }
+            used += cells;
+        }
+        emit(start..text.len());
     }
 
     /// Keep visual padding out of search and link byte ranges. List items
@@ -133,11 +187,7 @@ impl Line {
                 if i > prefix.len() && i > start {
                     if glyph == " " {
                         boundary = Some((i, i + 1, used + 1));
-                    } else if previous != " "
-                        && (cells == 2 || previous.width() == 2)
-                        && !"（《〈「『【“‘(".contains(previous)
-                        && !"，。！？：；、）》〉」』】”’…,.!?:;)".contains(glyph)
-                    {
+                    } else if can_break_between(previous, glyph) {
                         boundary = Some((i, i, used));
                     }
                 }
@@ -149,6 +199,17 @@ impl Line {
                             !split_long_words || used - consumed + indent <= width
                         })
                     {
+                        if matches!(self.kind, LineKind::Body | LineKind::ListItem { .. })
+                            && short_tail(&text[next..])
+                        {
+                            if let Some((left, right)) =
+                                rebalance(text, start.max(prefix.len()), end, next, width - indent)
+                            {
+                                emit(padding, start..left);
+                                emit(indent, right..text.len());
+                                return;
+                            }
+                        }
                         emit(padding, start..end);
                         start = next;
                         used -= consumed;
@@ -168,6 +229,66 @@ impl Line {
             emit(padding, start..text.len());
         }
     }
+}
+
+pub(super) const OPENING: &str = "（《〈「『【“‘(";
+pub(super) const CLOSING: &str = "，。！？：；、）》〉」』】”’…,.!?:;)";
+
+fn can_break_between(left: &str, right: &str) -> bool {
+    left != " "
+        && right != " "
+        && (right.width() == 2 || left.width() == 2)
+        && !OPENING.contains(left)
+        && !CLOSING.contains(right)
+}
+
+fn short_tail(text: &str) -> bool {
+    // Only inspect a bounded suffix, even for very long paragraphs.
+    if text.is_empty() || text.chars().nth(7).is_some() || text.contains(' ') {
+        return false;
+    }
+    let word = text.trim_end_matches(|c| CLOSING.contains(c));
+    if word.is_ascii() {
+        word.len() <= 5
+    } else {
+        word.width() <= 4
+    }
+}
+
+/// Move a whole word or enough wide glyphs to fill out the final row.
+/// For CJK, keep the previous row longer than the original tail.
+fn rebalance(
+    text: &str,
+    start: usize,
+    end: usize,
+    next: usize,
+    width: usize,
+) -> Option<(usize, usize)> {
+    let tail = &text[next..];
+    let min_left = if tail.is_ascii() { 1 } else { tail.width() + 1 };
+    let mut best = None;
+    let mut right = "";
+    for (i, glyph) in text[start..end].grapheme_indices(true).rev() {
+        let i = start + i;
+        let split = if glyph == " " {
+            Some((i, i + 1))
+        } else if can_break_between(glyph, right) {
+            let offset = i + glyph.len();
+            Some((offset, offset))
+        } else {
+            None
+        };
+        right = glyph;
+        let Some((left, right)) = split else { continue };
+        if text[right..].width() > width || text[start..left].width() < min_left {
+            break;
+        }
+        best = Some((left, right));
+        if !short_tail(&text[right..]) {
+            break;
+        }
+    }
+    best
 }
 
 impl Span {
@@ -205,9 +326,6 @@ pub enum LineKind {
         image: usize,
         labels: String,
     },
-    BlockQuote {
-        depth: u8,
-    },
     ListItem {
         depth: u8,
     },
@@ -220,6 +338,10 @@ pub enum LineKind {
     /// All sibling gaps use the same width threshold, including after a resize.
     ListGap {
         widest: usize,
+    },
+    /// Visible between data rows when even compact columns need wrapping.
+    TableGap {
+        width: usize,
     },
     /// Separator between a regular paragraph and a third-level heading.
     BeforeH3,

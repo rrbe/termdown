@@ -15,17 +15,25 @@ use crate::config::Config;
 use crate::render::render_heading;
 use crate::theme::ResolvedTheme;
 
+#[derive(Clone, Copy)]
+pub enum Output {
+    Tui,
+    Cat,
+    Pipe,
+}
+
 pub fn build(
     md: &str,
     config: &Config,
     theme: ResolvedTheme,
+    output: Output,
     render_images: bool,
     source_path: Option<&Path>,
 ) -> RenderedDoc {
     let image_dir =
         render_images.then(|| source_path.and_then(Path::parent).unwrap_or(Path::new(".")));
 
-    let mut doc = parser::parse(md, theme.base, image_dir);
+    let mut doc = parser::parse(md, theme.base, output, image_dir);
     if render_images && doc.headings.iter().any(|h| h.level <= 3) {
         attach_heading_images(&mut doc, config, theme);
     }

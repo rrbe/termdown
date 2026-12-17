@@ -69,6 +69,7 @@ pub(super) fn dim_text(content: String) -> Span {
 pub(super) fn push_text(lines: &mut Vec<Line>, html: &str) {
     for line in html.lines().filter(|l| !l.trim().is_empty()) {
         lines.push(Line {
+            quote_depth: 0,
             spans: vec![dim_text(line.to_owned())],
             kind: LineKind::Body,
         });

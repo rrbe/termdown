@@ -47,6 +47,7 @@ impl Terminal {
         command.env("XDG_CONFIG_HOME", directory.path());
         command.env("TERM", "xterm-256color");
         command.env("TERM_PROGRAM", program);
+        command.env_remove("NO_COLOR");
         command.env_remove("KITTY_WINDOW_ID");
         command.env_remove("TMUX");
         command.env_remove("STY");
@@ -149,7 +150,7 @@ fn navigate_the_syntax_document_in_text_mode() {
         (0..17).any(|row| t.row(row).trim() == "flowchart LR")
     });
     term.send(b"G");
-    term.wait("last section", |t| t.row(16).starts_with("Unicode:"));
+    term.wait("last section", |t| t.row(16).contains("Unicode: 😄 🚀 🎉"));
     term.send(b"gg");
     term.wait("frontmatter", |t| t.row(0).starts_with("[metadata ·"));
 }
@@ -213,27 +214,60 @@ fn long_text_headings_wrap_in_the_reading_pane() {
 #[test]
 fn wide_tables_wrap_cells_and_keep_the_last_column_visible() {
     let mut term = Terminal::open(
-        "| ID | Description | State |\n|---|---|---|\n| A | 一二三四五六七八九十 | Ready |",
+        "| ID | Description | State |\n|---|---|---|\n| A | 一二三四五六七八九十 | Ready |\n| B | one | Ready |\n| C | two | Ready |",
         size(12, 24, 16),
     );
     assert!(term.row(0).ends_with("State"));
     assert!(term.row(2).ends_with("Ready"));
     assert!(term.row(3).contains("六七八九十"));
+    assert_eq!(term.row(4), "");
+    assert!(term.row(5).starts_with('B'));
+    assert_eq!(term.row(6), "");
+    assert!(term.row(7).starts_with('C'));
     term.resize(size(12, 50, 16));
     term.wait("table fits again", |t| {
         t.row(2).contains("一二三四五六七八九十")
     });
     assert!(term.row(2).ends_with("Ready"));
+    assert!(term.row(3).starts_with('B'));
+    assert!(term.row(4).starts_with('C'));
 }
 
 #[test]
 fn quote_bars_follow_wrapped_text_and_rules_are_visible() {
     let term = Terminal::open("> First\n> > 你好世界\n\n---\n\nAfter", size(10, 12, 16));
     assert_eq!(term.row(0), "│  First");
-    assert_eq!(term.row(1), "│  │  你好世");
-    assert_eq!(term.row(2), "│  │  界");
+    assert_eq!(term.row(1), "│  │  你好");
+    assert_eq!(term.row(2), "│  │  世界");
     assert_eq!(term.row(4), "──────────");
     assert_eq!(term.row(6), "After");
+}
+
+#[test]
+fn text_headings_and_quoted_paragraphs_keep_their_spacing_and_colors() {
+    let term = Terminal::open(
+        "Intro\n\n#### Setup\n\nOpen\n`package.json`.\n\n> First\n>\n> Second",
+        size(12, 36, 16),
+    );
+    let rows: Vec<_> = (0..8).map(|i| term.row(i)).collect();
+    assert_eq!(
+        rows,
+        [
+            "Intro",
+            "",
+            "Setup",
+            "Open package.json.",
+            "",
+            "│  First",
+            "│  ",
+            "│  Second"
+        ]
+    );
+    let screen = term.parser.screen();
+    assert_eq!(screen.cell(3, 5).unwrap().fgcolor(), vt100::Color::Idx(213));
+    assert_eq!(screen.cell(3, 5).unwrap().bgcolor(), vt100::Color::Idx(236));
+    assert_eq!(screen.cell(3, 17).unwrap().bgcolor(), vt100::Color::Default);
+    assert_eq!(screen.cell(7, 3).unwrap().fgcolor(), vt100::Color::Idx(248));
 }
 
 #[test]
@@ -247,16 +281,15 @@ fn wrapped_list_text_aligns_with_the_first_word() {
     assert_eq!(term.row(2), "  • abcdefgh");
     assert_eq!(term.row(3), "    尾");
     assert_eq!(term.row(4), "");
-    assert_eq!(term.row(6), "    尾");
-    assert_eq!(term.row(7), "    task");
-    assert_eq!(term.row(10), "    尾");
-    assert_eq!(term.row(11), "    next");
+    assert_eq!(term.row(6), "    尾 task");
+    assert_eq!(term.row(7), "");
+    assert_eq!(term.row(9), "    尾 next");
 }
 
 #[test]
 fn prose_wraps_at_words_and_keeps_chinese_punctuation_with_text() {
     let term = Terminal::open(
-        "Read this **example**\n一二三四五六，七\n一二三四五（六）\n\n- 一二三四五。",
+        "Read this **example**  \n一二三四五六，七  \n一二三四五（六）\n\n- 一二三四五。",
         size(12, 12, 16),
     );
     let rows: Vec<_> = (0..9).map(|i| term.row(i)).collect();
@@ -267,11 +300,11 @@ fn prose_wraps_at_words_and_keeps_chinese_punctuation_with_text() {
             "example",
             "一二三四五",
             "六，七",
-            "一二三四五",
-            "（六）",
+            "一二三四",
+            "五（六）",
             "",
-            "• 一二三四",
-            "  五。"
+            "• 一二三",
+            "  四五。"
         ]
     );
 }

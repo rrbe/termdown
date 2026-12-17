@@ -1,3 +1,4 @@
+#[cfg(test)]
 use unicode_width::UnicodeWidthChar;
 
 use crate::theme::{ResolvedTheme, Theme};
@@ -105,29 +106,39 @@ pub const RESET: &str = "\x1b[0m";
 
 pub struct Colors {
     pub link: &'static str,
-    pub code_fg: &'static str,
+    pub code_bg: String,
     pub quote_bar: &'static str,
-    pub quote_text: &'static str,
-    pub url: &'static str,
+    pub quote_text: String,
+}
+
+impl Theme {
+    pub fn code_background(self) -> [u8; 3] {
+        match self {
+            Self::Dark => [36, 43, 55],
+            Self::Light => [240, 244, 248],
+        }
+    }
+
+    pub fn quote_foreground(self) -> u8 {
+        match self {
+            Self::Dark => 248,
+            Self::Light => 242,
+        }
+    }
 }
 
 impl Colors {
     pub fn for_theme(theme: Theme) -> Self {
-        match theme {
-            Theme::Dark => Self {
-                link: "\x1b[36m",               // cyan
-                code_fg: "\x1b[38;5;213m",      // pink/magenta
-                quote_bar: "\x1b[38;5;240m",    // gray
-                quote_text: "\x1b[3;38;5;250m", // italic light gray
-                url: "\x1b[38;5;245m",          // subdued gray
-            },
-            Theme::Light => Self {
-                link: "\x1b[38;5;26m",          // dark blue
-                code_fg: "\x1b[38;5;125m",      // dark magenta
-                quote_bar: "\x1b[38;5;243m",    // medium gray
-                quote_text: "\x1b[3;38;5;242m", // italic medium-dark gray
-                url: "\x1b[38;5;241m",          // dark gray
-            },
+        let (link, quote_bar) = match theme {
+            Theme::Dark => ("\x1b[36m", "\x1b[38;5;240m"),
+            Theme::Light => ("\x1b[38;5;26m", "\x1b[38;5;243m"),
+        };
+        let [r, g, b] = theme.code_background();
+        Self {
+            link,
+            quote_bar,
+            code_bg: format!("\x1b[48;2;{r};{g};{b}m"),
+            quote_text: format!("\x1b[3;38;5;{}m", theme.quote_foreground()),
         }
     }
 }
@@ -153,6 +164,7 @@ pub fn next_ansi_part(s: &str) -> (&str, &str) {
 }
 
 /// Strip ANSI escape sequences from a string.
+#[cfg(test)]
 pub fn strip_ansi(mut s: &str) -> String {
     let mut result = String::with_capacity(s.len());
     while !s.is_empty() {
@@ -167,6 +179,7 @@ pub fn strip_ansi(mut s: &str) -> String {
 
 /// Calculate the display width of a string, ignoring ANSI codes and
 /// counting CJK double-width characters as 2.
+#[cfg(test)]
 pub fn display_width(s: &str) -> usize {
     strip_ansi(s)
         .chars()

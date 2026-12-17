@@ -33,11 +33,9 @@
   [1mDuplicate[0m
 
   [1m1.4 Very long heading that should wrap inside a narrow TOC panel across multiple lines[0m
-
   Filler paragraph so the long heading above is followed by some body content.
 
   [1m2. Emphasis[0m
-
   [3mItalic via underscores[23m, [3mitalic via asterisks[23m.
 
   [1mBold via double asterisks[0m, [1mbold via double underscores[0m.
@@ -51,26 +49,29 @@
   [1m3. Lists[0m
 
   [1m3.1 Unordered, nested[0m
-
   • Item 1
+
   • Item 2
     • Item 2a
+
     • Item 2b
       • Item 2b.i
       • Item 2b.ii
+
   • Item 3
 
   [1m3.2 Ordered, nested[0m
-
   1. Step one
+
   2. Step two
     1. Sub-step 2.1
     2. Sub-step 2.2
+
   3. Step three
 
   [1m3.3 中英混排列表[0m
-
   • 第一项 (item 1)
+
   • 第二项 (item 2)
     • 嵌套 a / nested a
     • 嵌套 b / nested b
@@ -78,7 +79,6 @@
   [1m4. Task lists[0m
 
   [1m4.1 Project TODO[0m
-
   [✓] Setup project structure
   [✓] Add markdown parser
   [ ] Implement task list rendering
@@ -86,17 +86,16 @@
   [ ] Write documentation
 
   [1m4.2 Nested tasks[0m
-
   [✓] Phase 1
     [✓] Design architecture
     [✓] Write prototype
     [ ] Code review
+
   [ ] Phase 2
     [ ] Performance optimization
     [ ] Integration testing
 
   [1m4.3 Mixed with regular list items & inline formatting[0m
-
   1. Ordered item one
   2. Ordered item two
 
@@ -106,20 +105,18 @@
   [✓] Another done item
   [✓] [9mCompleted and struck through[29m
   [ ] Task with [1mbold[0m and [3mitalic[23m text
-  [ ] Task with [38;5;213m[48;5;236m inline code [0m
+  [ ] Task with [38;5;213m[48;5;236minline code[0m
 
   [1m5. Links[0m
+  Inline link: [36m[4mMarkdown Live Preview[24m[0m[38;5;245m (https://markdownlivepreview.com/)[0m.
 
-  Inline link: [36m[4mMarkdown Live Preview[24m[0m [38;5;245m(https://markdownlivepreview.com/)[0m.
+  Link with title: [36m[4mtermdown source[24m[0m[38;5;245m (https://github.com/rrbe/termdown)[0m.
 
-  Link with title: [36m[4mtermdown source[24m[0m [38;5;245m(https://github.com/rrbe/termdown)[0m.
+  Reference-style link: [36m[4mreference example[24m[0m[38;5;245m (https://example.com/ref)[0m.
 
-  Reference-style link: [36m[4mreference example[24m[0m [38;5;245m(https://example.com/ref)[0m.
-
-  Local links: [36m[4mReadme[24m[0m [38;5;245m(../../README.md)[0m and [36m[4mUsage[24m[0m [38;5;245m(../../docs/USAGE.md)[0m.
+  Local links: [36m[4mReadme[24m[0m[38;5;245m (../../README.md)[0m and [36m[4mUsage[24m[0m[38;5;245m (../../docs/USAGE.md)[0m.
 
   [1m6. Images[0m
-
   [2m[🖼 Termdown preview](../../docs/screenshots/termdown_render_en_tui_demo.png)[0m
 
   [2m[🖼 Missing image](./nonexistent.png)[0m
@@ -133,29 +130,24 @@
   [2m[🖼 ref image](https://example.com/banner.png)[0m
 
   [1m7. Blockquotes[0m
+  [38;5;240m│  [0m[3;38;5;248mMarkdown is a lightweight markup language with plain-text-formatting[0m
+  [38;5;240m│  [0m[3;38;5;248msyntax, created in 2004 by John Gruber with Aaron Swartz.[0m
+  [38;5;240m│  │  [0m[3;38;5;248mNested quote: Markdown is often used to format readme files and to[0m
+  [38;5;240m│  │  [0m[3;38;5;248mcreate rich text using a plain text editor.[0m
 
-  [38;5;240m│  [3;38;5;250mMarkdown is a lightweight markup language with plain-text-formatting[0m
-  [38;5;240m│  [3;38;5;250msyntax,[0m
-  [38;5;240m│  [3;38;5;250mcreated in 2004 by John Gruber with Aaron Swartz.[0m
-  [38;5;240m│  [38;5;240m│  [3;38;5;250mNested quote: Markdown is often used to format readme files and to[0m
-  [38;5;240m│  [38;5;240m│  [3;38;5;250mcreate rich[0m
-  [38;5;240m│  [38;5;240m│  [3;38;5;250mtext using a plain text editor.[0m
-
-  [38;5;240m│  [3;38;5;250m中文引用块：Markdown 是一种轻量级标记语言，使用纯文本格式语法。[0m
-  [38;5;240m│  [38;5;240m│  [3;38;5;250m嵌套引用：常用于编写 readme 文件与在线论坛中的消息格式化。[0m
+  [38;5;240m│  [0m[3;38;5;248m中文引用块：Markdown 是一种轻量级标记语言，使用纯文本格式语法。[0m
+  [38;5;240m│  │  [0m[3;38;5;248m嵌套引用：常用于编写 readme 文件与在线论坛中的消息格式化。[0m
 
   [1m8. Tables[0m
 
   [1m8.1 Three alignment modes[0m
-
-  [1mLeft[0m             [2m  │  [0m[1mCenter[0m      [2m  │  [0m[1mRight[0m 
-  [2m─────────────────[0m[2m  ┼  [0m[2m────────────[0m[2m  ┼  [0m[2m──────[0m
-  a                [2m  │  [0mb           [2m  │  [0mc     
-  long left content[2m  │  [0mcenter      [2m  │  [0m1     
-  x                [2m  │  [0m[1mbold[0m in cell[2m  │  [0m[38;5;213m[48;5;236m code [0m
+  [1mLeft[0m             [2m  │  [0m[1mCenter[0m      [2m  │  [0m[1mRight[0m
+  [2m─────────────────[0m[2m  ┼  [0m[2m────────────[0m[2m  ┼  [0m[2m─────[0m
+  a                [2m  │  [0mb           [2m  │  [0mc    
+  long left content[2m  │  [0mcenter      [2m  │  [0m1    
+  x                [2m  │  [0m[1mbold[0m in cell[2m  │  [0m[38;5;213m[48;5;236mcode[0m 
 
   [1m8.2 Mixed scripts & emoji in cells[0m
-
   [1mCase[0m              [2m  │  [0m[1mExample[0m            
   [2m──────────────────[0m[2m  ┼  [0m[2m───────────────────[0m
   Single emoji      [2m  │  [0m😀                 
@@ -164,52 +156,48 @@
   Variation selector[2m  │  [0m☀️ ❤️ ⭐️           
 
   [1m9. Code blocks[0m
-
   Syntax-highlighted Rust, Python and JSON:
 
-  [38;5;213m[38;2;233;174;126mfn[0m[38;2;227;234;242m [0m[38;2;198;153;227mmain[0m[38;2;227;234;242m([0m[38;2;227;234;242m)[0m[38;2;227;234;242m [0m[38;2;227;234;242m{[0m[0m
-  [38;5;213m[38;2;227;234;242m    [0m[38;2;233;174;126mlet[0m[38;2;227;234;242m greeting [0m[38;2;233;174;126m=[0m[38;2;227;234;242m [0m[38;2;145;208;118m"[0m[38;2;145;208;118mHello, termdown![0m[38;2;145;208;118m"[0m[38;2;227;234;242m;[0m[0m
-  [38;5;213m[38;2;227;234;242m    [0m[38;2;227;234;242mprintln![0m[38;2;227;234;242m([0m[38;2;145;208;118m"[0m[38;2;108;184;230m{}[0m[38;2;145;208;118m"[0m[38;2;227;234;242m,[0m[38;2;227;234;242m greeting[0m[38;2;227;234;242m)[0m[38;2;227;234;242m;[0m[0m
-  [38;5;213m[38;2;227;234;242m}[0m[0m
+  [48;2;36;43;55m[38;2;233;174;126mfn[38;2;227;234;242m [38;2;198;153;227mmain[38;2;227;234;242m([38;2;227;234;242m)[38;2;227;234;242m [38;2;227;234;242m{[0m
+  [48;2;36;43;55m[38;2;227;234;242m    [38;2;233;174;126mlet[38;2;227;234;242m greeting [38;2;233;174;126m=[38;2;227;234;242m [38;2;145;208;118m"[38;2;145;208;118mHello, termdown![38;2;145;208;118m"[38;2;227;234;242m;[0m
+  [48;2;36;43;55m[38;2;227;234;242m    [38;2;227;234;242mprintln![38;2;227;234;242m([38;2;145;208;118m"[38;2;108;184;230m{}[38;2;145;208;118m"[38;2;227;234;242m,[38;2;227;234;242m greeting[38;2;227;234;242m)[38;2;227;234;242m;[0m
+  [48;2;36;43;55m[38;2;227;234;242m}[0m
 
-  [38;5;213m[38;2;233;174;126mdef[0m[38;2;227;234;242m [0m[38;2;198;153;227mfib[0m[38;2;227;234;242m([0m[38;2;102;204;204mn[0m[38;2;227;234;242m:[0m[38;2;227;234;242m [0m[38;2;244;173;244mint[0m[38;2;227;234;242m)[0m[38;2;227;234;242m [0m[38;2;227;234;242m->[0m[38;2;227;234;242m [0m[38;2;244;173;244mint[0m[38;2;227;234;242m:[0m[0m
-  [38;5;213m[38;2;227;234;242m    [0m[38;2;227;234;242ma[0m[38;2;227;234;242m, [0m[38;2;227;234;242mb[0m[38;2;227;234;242m [0m[38;2;233;174;126m=[0m[38;2;227;234;242m [0m[38;2;230;211;122m0[0m[38;2;227;234;242m, [0m[38;2;230;211;122m1[0m[0m
-  [38;5;213m[38;2;227;234;242m    [0m[38;2;233;174;126mfor[0m[38;2;227;234;242m [0m[38;2;108;184;230m_[0m[38;2;227;234;242m [0m[38;2;233;174;126min[0m[38;2;227;234;242m [0m[38;2;244;173;244mrange[0m[38;2;227;234;242m([0m[38;2;102;204;204mn[0m[38;2;227;234;242m)[0m[38;2;227;234;242m:[0m[0m
-  [38;5;213m[38;2;227;234;242m        [0m[38;2;227;234;242ma[0m[38;2;227;234;242m, [0m[38;2;227;234;242mb[0m[38;2;227;234;242m [0m[38;2;233;174;126m=[0m[38;2;227;234;242m [0m[38;2;227;234;242mb[0m[38;2;227;234;242m, [0m[38;2;227;234;242ma[0m[38;2;227;234;242m [0m[38;2;233;174;126m+[0m[38;2;227;234;242m [0m[38;2;227;234;242mb[0m[0m
-  [38;5;213m[38;2;227;234;242m    [0m[38;2;233;174;126mreturn[0m[38;2;227;234;242m [0m[38;2;227;234;242ma[0m[0m
+  [48;2;36;43;55m[38;2;233;174;126mdef[38;2;227;234;242m [38;2;198;153;227mfib[38;2;227;234;242m([38;2;102;204;204mn[38;2;227;234;242m:[38;2;227;234;242m [38;2;244;173;244mint[38;2;227;234;242m)[38;2;227;234;242m [38;2;227;234;242m->[38;2;227;234;242m [38;2;244;173;244mint[38;2;227;234;242m:[0m
+  [48;2;36;43;55m[38;2;227;234;242m    [38;2;227;234;242ma[38;2;227;234;242m, [38;2;227;234;242mb[38;2;227;234;242m [38;2;233;174;126m=[38;2;227;234;242m [38;2;230;211;122m0[38;2;227;234;242m, [38;2;230;211;122m1[0m
+  [48;2;36;43;55m[38;2;227;234;242m    [38;2;233;174;126mfor[38;2;227;234;242m [38;2;108;184;230m_[38;2;227;234;242m [38;2;233;174;126min[38;2;227;234;242m [38;2;244;173;244mrange[38;2;227;234;242m([38;2;102;204;204mn[38;2;227;234;242m)[38;2;227;234;242m:[0m
+  [48;2;36;43;55m[38;2;227;234;242m        [38;2;227;234;242ma[38;2;227;234;242m, [38;2;227;234;242mb[38;2;227;234;242m [38;2;233;174;126m=[38;2;227;234;242m [38;2;227;234;242mb[38;2;227;234;242m, [38;2;227;234;242ma[38;2;227;234;242m [38;2;233;174;126m+[38;2;227;234;242m [38;2;227;234;242mb[0m
+  [48;2;36;43;55m[38;2;227;234;242m    [38;2;233;174;126mreturn[38;2;227;234;242m [38;2;227;234;242ma[0m
 
-  [38;5;213m[38;2;227;234;242m{[0m[0m
-  [38;5;213m[38;2;227;234;242m  [0m[38;2;145;208;118m"[0m[38;2;145;208;118mname[0m[38;2;145;208;118m"[0m[38;2;227;234;242m:[0m[38;2;227;234;242m [0m[38;2;145;208;118m"[0m[38;2;145;208;118mtermdown[0m[38;2;145;208;118m"[0m[38;2;227;234;242m,[0m[0m
-  [38;5;213m[38;2;227;234;242m  [0m[38;2;145;208;118m"[0m[38;2;145;208;118mfeatures[0m[38;2;145;208;118m"[0m[38;2;227;234;242m:[0m[38;2;227;234;242m [0m[38;2;227;234;242m[[0m[38;2;145;208;118m"[0m[38;2;145;208;118mheadings[0m[38;2;145;208;118m"[0m[38;2;227;234;242m,[0m[38;2;227;234;242m [0m[38;2;145;208;118m"[0m[38;2;145;208;118mtables[0m[38;2;145;208;118m"[0m[38;2;227;234;242m,[0m[38;2;227;234;242m [0m[38;2;145;208;118m"[0m[38;2;145;208;118mtasklists[0m[38;2;145;208;118m"[0m[38;2;227;234;242m][0m[38;2;227;234;242m,[0m[0m
-  [38;5;213m[38;2;227;234;242m  [0m[38;2;145;208;118m"[0m[38;2;145;208;118mversion[0m[38;2;145;208;118m"[0m[38;2;227;234;242m:[0m[38;2;227;234;242m [0m[38;2;145;208;118m"[0m[38;2;145;208;118m0.2.0[0m[38;2;145;208;118m"[0m[0m
-  [38;5;213m[38;2;227;234;242m}[0m[0m
+  [48;2;36;43;55m[38;2;227;234;242m{[0m
+  [48;2;36;43;55m[38;2;227;234;242m  [38;2;145;208;118m"[38;2;145;208;118mname[38;2;145;208;118m"[38;2;227;234;242m:[38;2;227;234;242m [38;2;145;208;118m"[38;2;145;208;118mtermdown[38;2;145;208;118m"[38;2;227;234;242m,[0m
+  [48;2;36;43;55m[38;2;227;234;242m  [38;2;145;208;118m"[38;2;145;208;118mfeatures[38;2;145;208;118m"[38;2;227;234;242m:[38;2;227;234;242m [38;2;227;234;242m[[38;2;145;208;118m"[38;2;145;208;118mheadings[38;2;145;208;118m"[38;2;227;234;242m,[38;2;227;234;242m [38;2;145;208;118m"[38;2;145;208;118mtables[38;2;145;208;118m"[38;2;227;234;242m,[38;2;227;234;242m [38;2;145;208;118m"[38;2;145;208;118mtasklists[38;2;145;208;118m"[38;2;227;234;242m][38;2;227;234;242m,[0m
+  [48;2;36;43;55m[38;2;227;234;242m  [38;2;145;208;118m"[38;2;145;208;118mversion[38;2;145;208;118m"[38;2;227;234;242m:[38;2;227;234;242m [38;2;145;208;118m"[38;2;145;208;118m0.2.0[38;2;145;208;118m"[0m
+  [48;2;36;43;55m[38;2;227;234;242m}[0m
 
   Fenced block, no language tag:
 
-  [38;5;213mlet message = 'Hello world';[0m
-  [38;5;213malert(message);[0m
+  [48;2;36;43;55m[38;2;227;234;242mlet message = 'Hello world';[0m
+  [48;2;36;43;55m[38;2;227;234;242malert(message);[0m
 
   Indented code block:
 
-  [38;5;213mfn indented() {[0m
-  [38;5;213m    // four-space indent[0m
-  [38;5;213m}[0m
+  [48;2;36;43;55m[38;2;227;234;242mfn indented() {[0m
+  [48;2;36;43;55m[38;2;227;234;242m    // four-space indent[0m
+  [48;2;36;43;55m[38;2;227;234;242m}[0m
 
-  Inline code: [38;5;213m[48;5;236m termdown tests/fixtures/syntax.md [0m.
+  Inline code: [38;5;213m[48;5;236mtermdown tests/fixtures/syntax.md[0m.
 
   [1m10. HTML tags[0m
-
   A raw block HTML element:
 
   [2m<div style="padding: 8px; border: 1px solid #ccc;">[0m
   [2m  <strong>Hello</strong> from inline HTML.[0m
   [2m</div>[0m
 
-  Inline HTML in a paragraph: this word is [4munderlined via HTML[24m, this one is
-  [1mbold via HTML[0m, and this one is red via HTML.
-  An inline 
-   break and an HTML
-  abbreviation.
+  Inline HTML in a paragraph: this word is [4munderlined via HTML[24m, this one is [1mbold[0m
+  [1mvia HTML[0m, and this one is red via HTML. An inline 
+   break and an HTML abbreviation.
 
   An HTML comment:  end of line.
 
@@ -219,7 +207,6 @@
   [1m11. Long-text wrap & indent[0m
 
   [1m11.1 Long paragraph[0m
-
   This is a deliberately long English paragraph that should wrap multiple times
   in a narrow terminal so we can verify that continuation lines start flush with
   the left margin and do not get an accidental indent. 这是一段足够长的中文段
@@ -227,7 +214,6 @@
   进，特别是混排了 emoji 🚀 与英文 ASCII 之后宽度计算仍然正确。
 
   [1m11.2 Long line in a nested list[0m
-
   • 顶级列表项 / Top-level list item
     • 第二层项目，这一项里写一段非常长的中英混排正文，用来验证在嵌套列表内部软换
       行后续行是否能够正确缩进到列表项内容的起始列，而不是退到列表标记本身的位置
@@ -238,173 +224,139 @@
         further to the right than the previous item's continuation lines.
 
   [1m11.3 Long line in a blockquote[0m
-
-  [38;5;240m│  [3;38;5;250m引用块里的长行也需要正确换行：这是一段被包在 [38;5;213m[48;5;236m > [0m 引用标记里的中英混排长文，[0m
-  [38;5;240m│  [3;38;5;250m软换行[0m
-  [38;5;240m│  [3;38;5;250m后的续行需要与首行同一列对齐，而不应该跑到引用块外面去。And the same[0m
-  [38;5;240m│  [3;38;5;250mexpectation in[0m
-  [38;5;240m│  [3;38;5;250mEnglish — wrapped continuation lines must remain inside the blockquote[0m
-  [38;5;240m│  [3;38;5;250mprefix[0m
-  [38;5;240m│  [3;38;5;250mrather than escape to the outer margin.[0m
+  [38;5;240m│  [0m[3;38;5;248m引用块里的长行也需要正确换行：这是一段被包在 [38;5;213m[48;5;236m>[0m[3;38;5;248m 引用标记里的中英混排长文，软[0m
+  [38;5;240m│  [0m[3;38;5;248m换行后的续行需要与首行同一列对齐，而不应该跑到引用块外面去。And the same[0m
+  [38;5;240m│  [0m[3;38;5;248mexpectation in English — wrapped continuation lines must remain inside the[0m
+  [38;5;240m│  [0m[3;38;5;248mblockquote prefix rather than escape to the outer margin.[0m
 
   [1m11.4 Long heading (continuation indent test)[0m
 
   [1m一个超长四级标题，包含中文、English、还有 emoji 🚀，用来验证标题在窄终端中换行后续行的缩进表现[0m
-
   After the long heading above, this short paragraph anchors the test so the
   heading is followed by body content.
 
   [1m12. Emoji & 中英混排[0m
 
   [1m12.1 Inline emoji[0m
-
   • 单个 emoji: 😀 😎 ✨ 🚀
   • 中英混排: Hello 世界 🌍
   • 符号混排: ✅ Done · ⚠ Warning · ❌ Failed
   • 常见 emoji 变体: ☀️ ❤️ ⭐️
 
   [1m12.2 Complex ZWJ sequences[0m
-
   观察复杂 ZWJ emoji 的边界表现：👨‍👩‍👧‍👦 👩🏽‍💻 🧑‍🚀
 
   [1m12.3 Bidirectional & mixed-script paragraph[0m
-
   正文仍然由终端自身字体渲染，所以这里主要用来对比标题图片化与正文文本化的表现差
-  异。
-  Body text mixes 中文、English、ASCII punctuation, and emoji 🌍 within the same
-  line.
+  异。 Body text mixes 中文、English、ASCII punctuation, and emoji 🌍 within the
+  same line.
 
-  [38;5;240m│  [3;38;5;250m引用块里也放几个字符：💡 🛠 📦[0m
+  [38;5;240m│  [0m[3;38;5;248m引用块里也放几个字符：💡 🛠 📦[0m
 
   [1m13. Mermaid diagrams[0m
-
   A flowchart:
 
-  [38;5;213mflowchart LR[0m
-  [38;5;213m    A[Start] --> B{Decision}[0m
-  [38;5;213m    B -->|Yes| C[Do thing][0m
-  [38;5;213m    B -->|No| D[Skip][0m
-  [38;5;213m    C --> E[End][0m
-  [38;5;213m    D --> E[0m
+  [48;2;36;43;55m[38;2;227;234;242mflowchart LR[0m
+  [48;2;36;43;55m[38;2;227;234;242m    A[Start] --> B{Decision}[0m
+  [48;2;36;43;55m[38;2;227;234;242m    B -->|Yes| C[Do thing][0m
+  [48;2;36;43;55m[38;2;227;234;242m    B -->|No| D[Skip][0m
+  [48;2;36;43;55m[38;2;227;234;242m    C --> E[End][0m
+  [48;2;36;43;55m[38;2;227;234;242m    D --> E[0m
 
   A sequence diagram:
 
-  [38;5;213msequenceDiagram[0m
-  [38;5;213m    Alice->>Bob: Hello Bob[0m
-  [38;5;213m    Bob-->>Alice: Hi Alice[0m
-  [38;5;213m    Alice-)Bob: See you later![0m
+  [48;2;36;43;55m[38;2;227;234;242msequenceDiagram[0m
+  [48;2;36;43;55m[38;2;227;234;242m    Alice->>Bob: Hello Bob[0m
+  [48;2;36;43;55m[38;2;227;234;242m    Bob-->>Alice: Hi Alice[0m
+  [48;2;36;43;55m[38;2;227;234;242m    Alice-)Bob: See you later![0m
 
   A class diagram:
 
-  [38;5;213mclassDiagram[0m
-  [38;5;213m    class Animal {[0m
-  [38;5;213m        +String name[0m
-  [38;5;213m        +int age[0m
-  [38;5;213m        +makeSound() void[0m
-  [38;5;213m    }[0m
-  [38;5;213m    Animal <|-- Dog[0m
-  [38;5;213m    Animal <|-- Cat[0m
+  [48;2;36;43;55m[38;2;227;234;242mclassDiagram[0m
+  [48;2;36;43;55m[38;2;227;234;242m    class Animal {[0m
+  [48;2;36;43;55m[38;2;227;234;242m        +String name[0m
+  [48;2;36;43;55m[38;2;227;234;242m        +int age[0m
+  [48;2;36;43;55m[38;2;227;234;242m        +makeSound() void[0m
+  [48;2;36;43;55m[38;2;227;234;242m    }[0m
+  [48;2;36;43;55m[38;2;227;234;242m    Animal <|-- Dog[0m
+  [48;2;36;43;55m[38;2;227;234;242m    Animal <|-- Cat[0m
 
   [2m────────────────────────────────────────────────────────────[0m
 
   [1m14. GFM autolinks (bare URLs)[0m
-
-  Bare URL: https://example.com/docs/readme.html
-  Bare email: support@example.com
+  Bare URL: https://example.com/docs/readme.html Bare email: support@example.com
   URL in text: visit https://github.com/rrbe/termdown for the source.
 
   [1m15. GFM alerts / admonitions[0m
+  [38;5;240m│  [0m[3;38;5;248m[!NOTE] Useful information that users should know, even when skimming[0m
+  [38;5;240m│  [0m[3;38;5;248mcontent.[0m
 
-  [38;5;240m│  [3;38;5;250m[!NOTE][0m
-  [38;5;240m│  [3;38;5;250mUseful information that users should know, even when skimming content.[0m
+  [38;5;240m│  [0m[3;38;5;248m[!TIP] Helpful advice for doing things better or more easily.[0m
 
-  [38;5;240m│  [3;38;5;250m[!TIP][0m
-  [38;5;240m│  [3;38;5;250mHelpful advice for doing things better or more easily.[0m
+  [38;5;240m│  [0m[3;38;5;248m[!IMPORTANT] Key information users need to know to achieve their goal.[0m
 
-  [38;5;240m│  [3;38;5;250m[!IMPORTANT][0m
-  [38;5;240m│  [3;38;5;250mKey information users need to know to achieve their goal.[0m
+  [38;5;240m│  [0m[3;38;5;248m[!WARNING] Urgent info that needs immediate user attention to avoid[0m
+  [38;5;240m│  [0m[3;38;5;248mproblems.[0m
 
-  [38;5;240m│  [3;38;5;250m[!WARNING][0m
-  [38;5;240m│  [3;38;5;250mUrgent info that needs immediate user attention to avoid problems.[0m
-
-  [38;5;240m│  [3;38;5;250m[!CAUTION][0m
-  [38;5;240m│  [3;38;5;250mAdvises about risks or negative outcomes of certain actions.[0m
+  [38;5;240m│  [0m[3;38;5;248m[!CAUTION] Advises about risks or negative outcomes of certain actions.[0m
 
   [1m16. Footnotes[0m
-
   Here is a sentence with a footnote.[^1] And another one.[^longnote]
 
   Inline footnote: text with an inline footnote.^[This is an inline footnote
   body.]
 
-  [^1]: This is the first footnote body.
-  [^longnote]: This footnote has [1mbold[0m, [38;5;213m[48;5;236m code [0m, and multiple
+  [^1]: This is the first footnote body. [^longnote]: This footnote has [1mbold[0m,
+  [38;5;213m[48;5;236mcode[0m, and multiple
 
-  [38;5;213mparagraphs. It should render as a numbered reference in the main text,[0m
-  [38;5;213mwith the body collected at the bottom of the document.[0m
+  [48;2;36;43;55m[38;2;227;234;242mparagraphs. It should render as a numbered reference in the main text,[0m
+  [48;2;36;43;55m[38;2;227;234;242mwith the body collected at the bottom of the document.[0m
 
   [1m17. Math (LaTeX)[0m
-
   Inline math: the Pythagorean theorem says $a^2 + b^2 = c^2$.
 
   Display math:
 
-  $$
-  \int_{-\infty}^{\infty} e^{-x^2} , dx = \sqrt{\pi}
-  $$
+  $$ \int_{-\infty}^{\infty} e^{-x^2} , dx = \sqrt{\pi} $$
 
   A matrix:
 
-  $$
-  A = \begin{pmatrix} 1 & 2 \ 3 & 4 \end{pmatrix}
-  $$
+  $$ A = \begin{pmatrix} 1 & 2 \ 3 & 4 \end{pmatrix} $$
 
   [1m18. Definition list[0m
+  Term 1: Definition of term 1.
 
-  Term 1
-  : Definition of term 1.
+  Term 2: First paragraph of the definition.
 
-  Term 2
-  : First paragraph of the definition.
+  [48;2;36;43;55m[38;2;227;234;242mSecond paragraph of the definition, indented.[0m
 
-  [38;5;213mSecond paragraph of the definition, indented.[0m
+  Apple: A red or green fruit.
 
-  Apple
-  : A red or green fruit.
-
-  Orange
-  : A citrus fruit with a tough rind.
+  Orange: A citrus fruit with a tough rind.
 
   [1m19. Smart punctuation[0m
-
   Straight quotes that should become curly: "Hello," she said. 'Yes,' he
-  replied.
-  Ellipsis from three dots... and an em-dash -- like this, and an en-dash --
-  too.
+  replied. Ellipsis from three dots... and an em-dash -- like this, and an
+  en-dash -- too.
 
   [1m20. Wikilinks[0m
-
-  Reference a page with [[WikiLink]] syntax, and with an alias like
-  [[Target Page|the display text]].
+  Reference a page with [[WikiLink]] syntax, and with an alias like [[Target
+  Page|the display text]].
 
   [1m21. Subscript and superscript[0m
-
   Water is H~2~O and Einstein said E=mc^2^. Also 10^th^ and x~n+1~.
 
   [1m22. PlantUML / Graphviz[0m
+  [48;2;36;43;55m[38;2;227;234;242m@startuml[0m
+  [48;2;36;43;55m[38;2;227;234;242mAlice -> Bob: Authentication Request[0m
+  [48;2;36;43;55m[38;2;227;234;242mBob --> Alice: Authentication Response[0m
+  [48;2;36;43;55m[38;2;227;234;242m@enduml[0m
 
-  [38;5;213m@startuml[0m
-  [38;5;213mAlice -> Bob: Authentication Request[0m
-  [38;5;213mBob --> Alice: Authentication Response[0m
-  [38;5;213m@enduml[0m
-
-  [38;5;213m[38;2;233;174;126mdigraph[0m[38;2;227;234;242m [0m[38;2;227;234;242mG[0m[38;2;227;234;242m [0m[38;2;227;234;242m{[0m[0m
-  [38;5;213m[38;2;227;234;242m    [0m[38;2;102;204;204mrankdir[0m[38;2;233;174;126m=[0m[38;2;227;234;242mLR[0m[38;2;227;234;242m;[0m[0m
-  [38;5;213m[38;2;227;234;242m    A [0m[38;2;227;234;242m->[0m[38;2;227;234;242m B [0m[38;2;227;234;242m->[0m[38;2;227;234;242m C[0m[38;2;227;234;242m;[0m[0m
-  [38;5;213m[38;2;227;234;242m    A [0m[38;2;227;234;242m->[0m[38;2;227;234;242m C[0m[38;2;227;234;242m;[0m[0m
-  [38;5;213m[38;2;227;234;242m}[0m[0m
+  [48;2;36;43;55m[38;2;233;174;126mdigraph[38;2;227;234;242m [38;2;227;234;242mG[38;2;227;234;242m [38;2;227;234;242m{[0m
+  [48;2;36;43;55m[38;2;227;234;242m    [38;2;102;204;204mrankdir[38;2;233;174;126m=[38;2;227;234;242mLR[38;2;227;234;242m;[0m
+  [48;2;36;43;55m[38;2;227;234;242m    A [38;2;227;234;242m->[38;2;227;234;242m B [38;2;227;234;242m->[38;2;227;234;242m C[38;2;227;234;242m;[0m
+  [48;2;36;43;55m[38;2;227;234;242m    A [38;2;227;234;242m->[38;2;227;234;242m C[38;2;227;234;242m;[0m
+  [48;2;36;43;55m[38;2;227;234;242m}[0m
 
   [1m23. Emoji shortcodes[0m
-
-  Shortcodes: :smile: :rocket: :tada:
-  Unicode: 😄 🚀 🎉
+  Shortcodes: :smile: :rocket: :tada: Unicode: 😄 🚀 🎉

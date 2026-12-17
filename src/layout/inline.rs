@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
-use super::{html, Color, Span, Style};
+use super::document::{CLOSING, OPENING};
+use super::{html, Color, Output, Span, Style};
+use crate::theme::Theme;
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+use unicode_width::UnicodeWidthChar;
 
 pub(super) struct ImageSource {
     pub src: String,
@@ -62,15 +65,72 @@ pub(super) struct Inline {
     spans: Vec<Span>,
     style: Style,
     link: Option<Arc<str>>,
+    soft_break: bool,
+    code_colors: (u8, u8),
+    url_color: Option<u8>,
     pub prefix: String,
 }
 
 impl Inline {
+    pub fn new(theme: Theme, output: Output) -> Self {
+        let (code_colors, url) = match theme {
+            Theme::Dark => ((213, 236), 245),
+            Theme::Light => ((125, 254), 241),
+        };
+        Self {
+            code_colors,
+            url_color: matches!(output, Output::Cat | Output::Pipe).then_some(url),
+            ..Self::default()
+        }
+    }
+
     pub fn has_content(&self) -> bool {
         !self.text.is_empty() || !self.spans.is_empty()
     }
 
+    pub fn soft_break(&mut self) {
+        self.soft_break = self.has_content();
+    }
+
+    // Wait for the next visible character, even across Markdown tags.
+    fn join(&mut self, text: &str) {
+        if !self.soft_break || text.is_empty() {
+            return;
+        }
+        self.soft_break = false;
+        let previous = self
+            .text
+            .chars()
+            .next_back()
+            .or_else(|| self.spans.last()?.content().chars().next_back());
+        let Some(left) = previous else { return };
+        let right = text.chars().next().unwrap();
+        if left.is_whitespace()
+            || right.is_whitespace()
+            || (left.width() == Some(2) && right.width() == Some(2))
+            || OPENING.contains(left)
+            || CLOSING.contains(right)
+        {
+            return;
+        }
+        let same_link = matches!((&self.link, self.spans.last()),
+            (Some(url), Some(Span::Link {url: prev, ..})) if Arc::ptr_eq(url, prev));
+        if !self.text.is_empty()
+            || same_link
+            || (self.link.is_none() && self.style == Style::default())
+        {
+            self.text.push(' ');
+        } else {
+            // Keep a separator before a link or code outside its styled span.
+            self.spans.push(Span::Text {
+                content: " ".into(),
+                style: Style::default(),
+            });
+        }
+    }
+
     pub fn push(&mut self, text: &str) {
+        self.join(text);
         self.text.push_str(text);
     }
 
@@ -91,6 +151,7 @@ impl Inline {
     }
 
     pub fn take(&mut self) -> Vec<Span> {
+        self.soft_break = false;
         self.flush();
         let mut spans = std::mem::take(&mut self.spans);
         let prefix = std::mem::take(&mut self.prefix);
@@ -119,8 +180,18 @@ impl Inline {
         {
             self.spans.push(Span::Link {
                 content: String::new(),
-                url,
+                url: url.clone(),
                 style: self.style.clone(),
+            });
+        }
+        // Printed destinations participate in wrapping and column measurement.
+        if let Some(color) = self.url_color.filter(|_| !url.is_empty()) {
+            self.spans.push(Span::Text {
+                content: format!(" ({url})"),
+                style: Style {
+                    fg: Some(Color::Indexed(color)),
+                    ..Style::default()
+                },
             });
         }
     }
@@ -140,6 +211,7 @@ impl Inline {
         if self.link.is_some() {
             self.push(&image.placeholder());
         } else {
+            self.join("[");
             self.flush();
             self.spans.push(html::dim_text(image.placeholder()));
         }
@@ -150,18 +222,13 @@ impl Inline {
         change(&mut self.style);
     }
 
-    /// Markdown code and HTML code/kbd share padding and palette.
+    /// Markdown code and HTML code/kbd share the same palette.
     pub fn code(&mut self, enabled: bool) {
-        if !enabled {
-            self.text.push(' ');
-        }
+        let (fg, bg) = self.code_colors;
         self.format(|style| {
-            style.bg = enabled.then_some(Color::Indexed(236));
-            style.fg = enabled.then_some(Color::Indexed(213));
+            style.bg = enabled.then_some(Color::Indexed(bg));
+            style.fg = enabled.then_some(Color::Indexed(fg));
         });
-        if enabled {
-            self.text.push(' ');
-        }
     }
 
     pub fn tag(&mut self, name: &str, enabled: bool) {

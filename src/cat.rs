@@ -12,8 +12,8 @@ use crate::frontmatter;
 use crate::layout::{Color, Line, LineKind, RenderedDoc, Span, Style};
 use crate::render::{self, CellMetrics, CellPixels, CellSize};
 use crate::style::{
-    display_width, Colors, BOLD_ON, DIM_ON, ITALIC_OFF, ITALIC_ON, RESET, STRIKETHROUGH_OFF,
-    STRIKETHROUGH_ON, UNDERLINE_OFF, UNDERLINE_ON,
+    Colors, BOLD_ON, DIM_ON, ITALIC_OFF, ITALIC_ON, RESET, STRIKETHROUGH_OFF, STRIKETHROUGH_ON,
+    UNDERLINE_OFF, UNDERLINE_ON,
 };
 
 const LEFT_MARGIN: &[u8] = b"  ";
@@ -21,14 +21,20 @@ const LEFT_MARGIN: &[u8] = b"  ";
 struct CatOutput<W> {
     inner: W,
     margin: &'static [u8],
+    quote: String,
     wrap_width: Option<usize>,
 }
 
 impl<W: Write> CatOutput<W> {
+    fn start_line(&mut self) -> io::Result<()> {
+        self.inner.write_all(self.margin)?;
+        self.inner.write_all(self.quote.as_bytes())
+    }
+
     fn line(&mut self, text: &str) -> io::Result<()> {
         for line in text.split('\n') {
-            if !line.is_empty() {
-                self.inner.write_all(self.margin)?;
+            if !line.is_empty() || !self.quote.is_empty() {
+                self.start_line()?;
                 if let Some(width) = self.wrap_width {
                     self.terminal_line(line, width)?;
                 } else {
@@ -96,7 +102,7 @@ impl<W: Write> CatOutput<W> {
     ) -> io::Result<()> {
         if *used > 0 && cells > 0 && *used + cells > width {
             self.inner.write_all(b"\n")?;
-            self.inner.write_all(self.margin)?;
+            self.start_line()?;
             *used = 0;
         }
         self.inner.write_all(bytes)?;
@@ -116,6 +122,7 @@ pub fn print(doc: &RenderedDoc, screen: CellSize, colors: &Colors, config: &Conf
 
     let mut out = CatOutput {
         inner: BufWriter::new(stdout.lock()),
+        quote: String::new(),
         margin: &LEFT_MARGIN[..usize::from(indent)],
         wrap_width: is_tty.then_some(usize::from(screen.cols)),
     };
@@ -148,9 +155,23 @@ fn write_line<W: Write>(
     colors: &Colors,
 ) {
     let line = &doc.lines[line_index];
-    let term_width = usize::from(screen.cols);
+    let cols = usize::from(screen.cols);
+    let term_width = line.content_width(cols);
+    let screen = CellSize {
+        cols: term_width as u16,
+        ..screen
+    };
+    out.quote.clear();
+    if line.quote_depth > 0 {
+        out.quote = format!("{}{}{RESET}", colors.quote_bar, line.quote_bars(cols));
+    }
+    out.wrap_width = out.wrap_width.map(|_| cols - line.quote_indent(cols));
     match &line.kind {
-        LineKind::Blank | LineKind::BeforeH3 | LineKind::HeadingGap | LineKind::ListGap { .. } => {
+        LineKind::Blank
+        | LineKind::BeforeH3
+        | LineKind::HeadingGap
+        | LineKind::ListGap { .. }
+        | LineKind::TableGap { .. } => {
             let _ = out.line("");
         }
         LineKind::HorizontalRule => {
@@ -182,20 +203,43 @@ fn write_line<W: Write>(
                 let _ = out.line(&render::kitty::display(&png, fit.scale, None));
             }
         }
-        LineKind::BlockQuote { .. } | LineKind::Body | LineKind::ListItem { .. } => {
+        LineKind::Body | LineKind::ListItem { .. } => {
             write_paragraph(out, line, term_width, colors);
         }
         LineKind::CodeBlock { .. } => {
-            let text = render_spans_ansi(&line.spans, colors);
-            if !text.is_empty() {
-                let _ = out.line(&format!("{}{text}{RESET}", colors.code_fg));
-            } else {
+            let text = line.text();
+            if let Some(width) = out.wrap_width {
+                Line::wrap_verbatim(&text, width, |bytes| {
+                    let padding = width.saturating_sub(text[bytes.clone()].width());
+                    let code = render_spans_ansi(line, bytes, colors, "");
+                    let _ = out.line(&format!("{}{code}{:padding$}{RESET}", colors.code_bg, ""));
+                });
+            } else if text.is_empty() {
                 let _ = out.line("");
+            } else {
+                let code = render_spans_ansi(line, 0..text.len(), colors, "");
+                let _ = out.line(&format!("{}{code}{RESET}", colors.code_bg));
             }
         }
-        LineKind::Table { .. } => {
-            let rendered = render_spans_ansi(&line.spans, colors);
-            let _ = out.line(&rendered);
+        LineKind::Table { divider, .. } => {
+            let text = line.text();
+            if let Some(rows) = line.wrap_table(&text, term_width) {
+                for cells in rows {
+                    let mut rendered = String::new();
+                    for (index, cell) in cells.iter().enumerate() {
+                        if index > 0 {
+                            let sep = if *divider { " ┼ " } else { " │ " };
+                            rendered.push_str(&format!("{DIM_ON}{sep}{RESET}"));
+                        }
+                        let used = text[cell.bytes.clone()].width();
+                        rendered.push_str(&render_spans_ansi(line, cell.bytes.clone(), colors, ""));
+                        rendered.push_str(&" ".repeat(cell.width.saturating_sub(used)));
+                    }
+                    let _ = out.line(&rendered);
+                }
+            } else {
+                let _ = out.line(&render_spans_ansi(line, 0..text.len(), colors, ""));
+            }
         }
     }
 }
@@ -206,58 +250,66 @@ fn write_paragraph<W: Write>(
     term_width: usize,
     colors: &Colors,
 ) {
-    let body = render_spans_ansi(&line.spans, colors);
-    let quote_depth = match line.kind {
-        LineKind::BlockQuote { depth } => usize::from(depth),
-        _ => 0,
-    };
-    let prefix = if quote_depth > 0 {
-        let bars: String = (0..quote_depth)
-            .map(|_| format!("{}\u{2502}  ", colors.quote_bar))
-            .collect();
-        format!("{bars}{}", colors.quote_text)
+    let body = line.text();
+    let (base, suffix) = if line.quote_depth > 0 {
+        (colors.quote_text.as_str(), RESET)
     } else {
-        String::new()
+        ("", "")
     };
-    let suffix = if quote_depth > 0 { RESET } else { "" };
-    let max_text_width = term_width.saturating_sub(quote_depth * 3);
-
-    if max_text_width == 0 || display_width(&body) <= max_text_width {
-        let _ = out.line(&format!("{prefix}{body}{suffix}"));
+    let split_long_words =
+        out.wrap_width.is_some() || matches!(line.kind, LineKind::ListItem { .. });
+    let mut write = |indent: usize, bytes| {
+        let text = render_spans_ansi(line, bytes, colors, base);
+        let _ = out.line(&format!("{base}{:indent$}{text}{suffix}", ""));
+    };
+    if term_width == 0 || body.width() <= term_width {
+        write(0, 0..body.len());
     } else {
         // Preserve overlong tokens such as URLs in piped paragraphs.
-        let split_long_words =
-            out.wrap_width.is_some() || matches!(line.kind, LineKind::ListItem { .. });
-        line.wrap_text(&body, max_text_width, split_long_words, |indent, bytes| {
-            let _ = out.line(&format!("{prefix}{:indent$}{}{suffix}", "", &body[bytes]));
-        });
+        line.wrap_text(&body, term_width, split_long_words, write);
     }
 }
 
-fn render_spans_ansi(spans: &[Span], colors: &Colors) -> String {
+fn render_spans_ansi(
+    line: &Line,
+    bytes: std::ops::Range<usize>,
+    colors: &Colors,
+    base: &str,
+) -> String {
     let mut out = String::new();
-    for group in spans.chunk_by(Span::same_link) {
-        for span in group {
-            let style = match span {
-                Span::Text { style, .. } => style,
-                Span::Link { style, .. } => {
-                    out.push_str(colors.link);
-                    out.push_str(UNDERLINE_ON);
-                    style
-                }
-            };
-            push_style_on(&mut out, style);
-            out.push_str(span.content());
-            push_style_off(&mut out, style);
-            if matches!(span, Span::Link { .. }) {
-                out.push_str(UNDERLINE_OFF);
-                out.push_str(RESET);
-            }
+    let mut offset = 0;
+    for span in &line.spans {
+        let start = offset;
+        offset += span.content().len();
+        if offset <= bytes.start {
+            continue;
         }
-        if let Span::Link { url, .. } = &group[0] {
-            if !url.is_empty() {
-                out.push_str(&format!(" {}({url}){RESET}", colors.url));
+        if start >= bytes.end {
+            break;
+        }
+        let style = match span {
+            Span::Text { style, .. } => style,
+            Span::Link { style, .. } => {
+                out.push_str(colors.link);
+                out.push_str(UNDERLINE_ON);
+                style
             }
+        };
+        push_style_on(&mut out, style);
+        out.push_str(
+            &span.content()[bytes.start.saturating_sub(start)..bytes.end.min(offset) - start],
+        );
+        // Syntax tokens only change the foreground. Keep the row background.
+        if matches!(line.kind, LineKind::CodeBlock { .. }) {
+            continue;
+        }
+        push_style_off(&mut out, style);
+        if matches!(span, Span::Link { .. }) {
+            out.push_str(UNDERLINE_OFF);
+            out.push_str(RESET);
+        }
+        if offset < bytes.end && (*style != Style::default() || matches!(span, Span::Link { .. })) {
+            out.push_str(base);
         }
     }
     out
@@ -330,6 +382,7 @@ mod tests {
             &format!("## Guide\n\n{following}"),
             &Config::default(),
             theme.into(),
+            crate::layout::Output::Cat,
             true,
             None,
         );
@@ -344,6 +397,7 @@ mod tests {
         img.png = png.into();
         let mut out = CatOutput {
             inner: Vec::new(),
+            quote: String::new(),
             margin: LEFT_MARGIN,
             wrap_width: Some(10),
         };
@@ -389,6 +443,7 @@ mod tests {
     fn terminal_continuations_preserve_margin_styles_and_graphemes() {
         let mut out = CatOutput {
             inner: Vec::new(),
+            quote: String::new(),
             margin: b"  ",
             wrap_width: Some(4),
         };
@@ -401,6 +456,7 @@ mod tests {
 
         let mut pipe = CatOutput {
             inner: Vec::new(),
+            quote: String::new(),
             margin: b"  ",
             wrap_width: None,
         };
@@ -413,6 +469,7 @@ mod tests {
 
     fn piped_lines(text: &str, width: usize) -> Vec<String> {
         let line = Line {
+            quote_depth: 0,
             kind: LineKind::Body,
             spans: vec![Span::Text {
                 content: text.into(),
@@ -421,6 +478,7 @@ mod tests {
         };
         let mut out = CatOutput {
             inner: Vec::new(),
+            quote: String::new(),
             margin: b"",
             wrap_width: None,
         };
@@ -456,37 +514,90 @@ mod tests {
         assert!(lines.iter().all(|line| display_width(line) <= 6));
     }
 
-    #[test]
-    fn write_paragraph_wraps_quoted_content() {
-        use crate::layout::{Span, Style};
-        use crate::style::Colors;
-        use crate::theme::Theme;
-
-        let colors = Colors::for_theme(Theme::Dark);
+    fn terminal_output(md: &str, cols: u16) -> String {
+        let theme = crate::theme::Theme::Dark;
+        let colors = Colors::for_theme(theme);
+        let doc = crate::layout::build(
+            md,
+            &Config::default(),
+            theme.into(),
+            crate::layout::Output::Cat,
+            false,
+            None,
+        );
         let mut out = CatOutput {
             inner: Vec::new(),
+            quote: String::new(),
             margin: b"",
-            wrap_width: None,
+            wrap_width: Some(usize::from(cols)),
         };
+        let screen = CellSize { cols, rows: 20 };
+        for (i, _) in doc.display_lines(None, cols) {
+            write_line(&mut out, &doc, i, CellMetrics::default(), screen, &colors);
+        }
+        String::from_utf8(out.inner).unwrap()
+    }
 
-        let spans = vec![Span::Text {
-            content: "alpha beta gamma".into(),
-            style: Style::default(),
-        }];
+    #[test]
+    fn write_paragraph_wraps_quoted_content() {
+        let colors = Colors::for_theme(crate::theme::Theme::Dark);
+        let got = terminal_output("> alpha beta gamma", 8);
+        let prefix = format!("{}│  {RESET}{}", colors.quote_bar, colors.quote_text);
+        for word in ["alpha", "beta", "gamma"] {
+            assert!(got.contains(&format!("{prefix}{word}{RESET}")));
+        }
+    }
 
-        // width=8, quote_depth=1 → prefix width = 1*3 = 3, max_text_width =
-        // 8 - 3 = 5. Each word ("alpha"/"beta"/"gamma") is on its own line.
-        let line = Line {
-            kind: LineKind::BlockQuote { depth: 1 },
-            spans,
-        };
-        write_paragraph(&mut out, &line, 8, &colors);
+    #[test]
+    fn quoted_code_keeps_the_background_across_wraps_and_empty_lines() {
+        let colors = Colors::for_theme(crate::theme::Theme::Dark);
+        let got = terminal_output("> intro\n>\n> ~~~\n>   abcdefgh\n>\n>   z\n> ~~~", 11);
+        assert_eq!(got.matches(&colors.code_bg).count(), 4);
+        assert_eq!(
+            strip_ansi(&got),
+            "│  intro\n│  \n│    abcdef\n│  gh      \n│          \n│    z     \n"
+        );
+    }
 
-        let got = String::from_utf8(out.inner).unwrap();
-        let prefix = format!("{}\u{2502}  {}", colors.quote_bar, colors.quote_text);
-        // Each wrapped word should appear on its own prefixed line.
-        assert!(got.contains(&format!("{prefix}alpha{RESET}")));
-        assert!(got.contains(&format!("{prefix}beta{RESET}")));
-        assert!(got.contains(&format!("{prefix}gamma{RESET}")));
+    #[test]
+    fn wrapping_counts_printed_urls_and_separates_all_data_rows() {
+        let md = "| No | Value |\n|---|---|\n| A | first |\n| B | [guide](url) |\n| C | last |";
+        let narrow = strip_ansi(&terminal_output(md, 12));
+        let rows: Vec<_> = narrow.lines().map(str::trim_end).collect();
+        assert_eq!(
+            rows,
+            [
+                "No │ Value",
+                "── ┼ ───────",
+                "A  │ first",
+                "",
+                "B  │ guide",
+                "   │ (url)",
+                "",
+                "C  │ last"
+            ]
+        );
+        assert_eq!(terminal_output(md, 16).lines().count(), 5);
+
+        let explicit = strip_ansi(&terminal_output(
+            "| A | B |\n|---|---|\n| x | y<br>z |\n| a | b |",
+            40,
+        ));
+        let rows: Vec<_> = explicit.lines().map(str::trim_end).collect();
+        assert_eq!(&rows[2..], ["x  │  y", "   │  z", "", "a  │  b"]);
+    }
+
+    #[test]
+    fn short_tails_borrow_text_across_style_boundaries() {
+        assert_eq!(terminal_output("The quick fox", 9), "The\nquick fox\n");
+        let got = terminal_output(
+            "one two **three** is\n\n一二三四五六七八\n\n一二三四五六七八九。",
+            14,
+        );
+        assert_eq!(
+            strip_ansi(&got),
+            "one two\nthree is\n\n一二三四五\n六七八\n\n一二三四五六\n七八九。\n"
+        );
+        assert!(got.contains(&format!("{BOLD_ON}three{RESET} is")));
     }
 }

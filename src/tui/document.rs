@@ -15,6 +15,7 @@ pub(super) fn load(path: &Path, config: &Config, theme: ResolvedTheme) -> io::Re
         &source,
         config,
         theme,
+        crate::layout::Output::Tui,
         crate::terminal::supports_kitty_graphics(),
         Some(path),
     ))

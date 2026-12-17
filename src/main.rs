@@ -149,6 +149,11 @@ fn main() {
         &md,
         &config,
         theme,
+        if output_is_tty {
+            layout::Output::Cat
+        } else {
+            layout::Output::Pipe
+        },
         output_is_tty && terminal::supports_kitty_graphics(),
         file_arg.as_deref().map(std::path::Path::new),
     );

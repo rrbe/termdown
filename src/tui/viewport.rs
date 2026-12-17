@@ -88,12 +88,18 @@ impl Viewport {
     }
 
     pub fn image(&self, doc: &RenderedDoc, index: usize) -> Option<(usize, u32, ImageFit)> {
+        let cols = doc.lines[index].content_width(usize::from(self.width)) as u16;
         match doc.lines[index].kind {
             LineKind::BodyImage { image, .. } => {
                 let img = &doc.images[image];
-                let fit = self
-                    .cell_pixels
-                    .body_fit(img.px_width, img.px_height, self.area());
+                let fit = self.cell_pixels.body_fit(
+                    img.px_width,
+                    img.px_height,
+                    CellSize {
+                        cols,
+                        ..self.area()
+                    },
+                );
                 Some((image, img.px_height, fit))
             }
             LineKind::Heading {
@@ -103,7 +109,7 @@ impl Viewport {
                 let img = &doc.images[image];
                 let height = img.px_height;
                 let fit = if let Some(cell) = self.cell_pixels.heading {
-                    cell.heading_fit(img, self.width, doc.heading_before_paragraph(index))
+                    cell.heading_fit(img, cols, doc.heading_before_paragraph(index))
                 } else {
                     let rows = match level {
                         1 => 6,
@@ -354,7 +360,6 @@ impl Viewport {
     }
 
     fn wrap_all(&self, doc: &RenderedDoc, out: &mut Vec<VisualLine>) {
-        use unicode_segmentation::UnicodeSegmentation;
         use unicode_width::UnicodeWidthStr;
 
         let width = usize::from(self.width);
@@ -363,118 +368,32 @@ impl Viewport {
                 out.extend((0..fit.rows).map(|row| VisualLine::Image { line, row }));
                 continue;
             }
-            let indent = match logical.kind {
-                LineKind::BlockQuote { depth } => {
-                    (usize::from(depth) * 3).min(width.saturating_sub(2))
-                }
-                _ => 0,
-            };
-            let width = width - indent;
+            let width = logical.content_width(width);
             let text = logical.text();
-            let mut start = 0;
-            if width > 0 && text.width() > width {
-                if wrap_table(out, line, logical, &text, width) {
-                    continue;
-                }
-                if matches!(
-                    logical.kind,
-                    LineKind::Body
-                        | LineKind::ListItem { .. }
-                        | LineKind::Heading { .. }
-                        | LineKind::BlockQuote { .. }
-                ) {
-                    logical.wrap_text(&text, width, true, |padding, bytes| {
-                        out.push(VisualLine::Text {
-                            line,
-                            bytes,
-                            indent: indent + padding,
-                        });
-                    });
-                    continue;
-                }
-                let mut used = 0;
-                for (i, glyph) in text.grapheme_indices(true) {
-                    let cells = glyph.width();
-                    if used + cells > width && i > start {
-                        out.push(VisualLine::Text {
-                            line,
-                            bytes: start..i,
-                            indent,
-                        });
-                        start = i;
-                        used = 0;
-                    }
-                    used += cells;
-                }
+            let mut emit = |indent, bytes| {
+                out.push(VisualLine::Text {
+                    line,
+                    bytes,
+                    indent,
+                })
+            };
+            if width == 0 || text.width() <= width {
+                emit(0, 0..text.len());
+            } else if let Some(rows) = logical.wrap_table(&text, width) {
+                out.extend(
+                    rows.into_iter()
+                        .map(|cells| VisualLine::Table { line, cells }),
+                );
+            } else if matches!(
+                logical.kind,
+                LineKind::Body | LineKind::ListItem { .. } | LineKind::Heading { .. }
+            ) {
+                logical.wrap_text(&text, width, true, emit);
+            } else {
+                Line::wrap_verbatim(&text, width, |bytes| emit(0, bytes));
             }
-            out.push(VisualLine::Text {
-                line,
-                bytes: start..text.len(),
-                indent,
-            });
         }
     }
-}
-
-/// Leave short columns at their natural widths and share the remaining
-/// space among longer ones. Below two cells per column, wrap as plain text.
-fn wrap_table(
-    out: &mut Vec<VisualLine>,
-    line: usize,
-    logical: &Line,
-    text: &str,
-    width: usize,
-) -> bool {
-    let LineKind::Table { cells, divider } = &logical.kind else {
-        return false;
-    };
-    let mut available = width.saturating_sub(3 * cells.len().saturating_sub(1));
-    if available < 2 * cells.len() {
-        return false;
-    }
-    let mut order: Vec<_> = (0..cells.len()).collect();
-    order.sort_by_key(|&i| cells[i].width);
-    let mut columns = cells.to_vec();
-    for (n, i) in order.into_iter().enumerate() {
-        let column = &mut columns[i];
-        column.width = column.width.min(available / (cells.len() - n));
-        available -= column.width;
-    }
-
-    // Split each column independently, retaining offsets into the original row.
-    let blank: Vec<_> = columns
-        .iter()
-        .map(|cell| TableCell {
-            width: cell.width,
-            bytes: cell.bytes.end..cell.bytes.end,
-        })
-        .collect();
-    let mut rows = vec![blank.clone()];
-    for (index, column) in columns.iter().enumerate() {
-        let start = column.bytes.start;
-        if *divider {
-            rows[0][index].bytes = start..start + column.width * '─'.len_utf8();
-            continue;
-        }
-        let mut row = 0;
-        logical.wrap_text(
-            &text[column.bytes.clone()],
-            column.width,
-            true,
-            |_, bytes| {
-                if row == rows.len() {
-                    rows.push(blank.clone());
-                }
-                rows[row][index].bytes = start + bytes.start..start + bytes.end;
-                row += 1;
-            },
-        );
-    }
-    out.extend(
-        rows.into_iter()
-            .map(|cells| VisualLine::Table { line, cells }),
-    );
-    true
 }
 
 fn metadata_visual_lines(
@@ -503,6 +422,7 @@ mod tests {
     fn make_doc(n: usize) -> RenderedDoc {
         let lines = (0..n)
             .map(|i| Line {
+                quote_depth: 0,
                 spans: vec![Span::Text {
                     content: format!("line {i}"),
                     style: Style::default(),
@@ -524,6 +444,7 @@ mod tests {
             "[ab**cd**ef](x.md)[**gh**](x.md)",
             &crate::config::Config::default(),
             crate::theme::Theme::Dark.into(),
+            crate::layout::Output::Tui,
             false,
             None,
         );
@@ -602,6 +523,7 @@ mod tests {
 
         let lines: Vec<Line> = (0..10)
             .map(|i| Line {
+                quote_depth: 0,
                 spans: vec![Span::Text {
                     content: format!("row {i}"),
                     style: Style::default(),
@@ -650,6 +572,7 @@ mod tests {
         // a metadata row that also (formerly) carried logical_index 0.
         let lines: Vec<Line> = (0..5)
             .map(|i| Line {
+                quote_depth: 0,
                 spans: vec![Span::Text {
                     content: format!("row {i}"),
                     style: Style::default(),
@@ -707,6 +630,7 @@ mod tests {
         use crate::layout::{HeadingEntry, Line, LineKind, Span, Style};
         let lines = (0..5)
             .map(|i| Line {
+                quote_depth: 0,
                 spans: vec![Span::Text {
                     content: format!("r{i}"),
                     style: Style::default(),
@@ -743,6 +667,7 @@ mod tests {
         use crate::layout::{Line, LineKind, Span, Style};
         let doc = RenderedDoc {
             lines: vec![Line {
+                quote_depth: 0,
                 spans: vec![Span::Text {
                     content: "alpha beta gamma delta epsilon zeta eta theta".into(),
                     style: Style::default(),
@@ -767,6 +692,7 @@ mod tests {
             "| Name | Value |\n|---|---|\n| [A](a.md) | 12345678901234567890[tail](b.md) |",
             &crate::config::Config::default(),
             crate::theme::Theme::Dark.into(),
+            crate::layout::Output::Tui,
             false,
             None,
         );
@@ -786,6 +712,7 @@ mod tests {
         let content: String = "你好世界测试内容断行示例".into(); // 12 chars * 2 = 24 cols
         let doc = RenderedDoc {
             lines: vec![Line {
+                quote_depth: 0,
                 spans: vec![Span::Text {
                     content: content.clone(),
                     style: Style::default(),
